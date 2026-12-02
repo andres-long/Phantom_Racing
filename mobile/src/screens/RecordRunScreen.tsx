@@ -7,6 +7,7 @@ import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { RootStackParamList, SegmentSummary, GhostProfileResponse, LatLng, PresenceUser, TrackCheckpoint } from "../types";
 import { api } from "../api/client";
+import { queueOffline, isNetworkError } from "../offline";
 import { useUser } from "../context/UserContext";
 import {
   cumulativeDistances,
@@ -35,12 +36,13 @@ import { useIncomingRace } from "../hooks/useIncomingRace";
 import { RacerMarkers, IncomingRaceCard } from "../components/RacersOnTheRoad";
 import { useStaleSpeedReset } from "../utils/speed";
 import { recordSpeed, flushTopSpeed } from "../topSpeed";
-import { feedTrackTimer, suppressTrackTimer } from "../trackTimer";
+import { feedTrackTimer, suppressTrackTimer, takeOverTrackTimer } from "../trackTimer";
 import { useFollowCamera } from "../hooks/useFollowCamera";
 import MapCameraControls from "../components/MapCameraButtons";
 import MinimapFrame from "../components/MinimapFrame";
 import { useMinimapMode, setMinimapRoute } from "../minimap";
 import { CHECKPOINT_NAMES } from "../components/SplitsTable";
+import OfflineRoads from "../components/OfflineRoads";
 
 // A crossed checkpoint's readout stays up this long.
 const SPLIT_FLASH_MS = 6000;
@@ -51,7 +53,7 @@ type Props = NativeStackScreenProps<RootStackParamList, "RecordRun">;
 type TracePoint = LatLng & { t: number };
 
 export default function RecordRunScreen({ route, navigation }: Props) {
-  const { segmentId, autoStart } = route.params;
+  const { segmentId, autoStart, takeover } = route.params;
   const { user, vehicleStyle, units } = useUser();
   const insets = useSafeAreaInsets();
 
@@ -181,7 +183,7 @@ export default function RecordRunScreen({ route, navigation }: Props) {
         setMyPos({ lat: loc.coords.latitude, lng: loc.coords.longitude });
         // Start with you in the middle of the map, not the track's start.
         camera.recenter({ lat: loc.coords.latitude, lng: loc.coords.longitude });
-        if (loc.coords.heading != null && loc.coords.heading >= 0) {
+        if (loc.coords.heading != null && loc.coords.heading > 0) {
           setHeading(loc.coords.heading);
         }
       } catch {
@@ -209,6 +211,16 @@ export default function RecordRunScreen({ route, navigation }: Props) {
       const result = await api.submitRun(segmentId, user.deviceId, finalTrace, maxSpeedRef.current);
       navigation.replace("RunSummary", { result, segmentName: segment.name, segmentId });
     } catch (e: any) {
+      // No signal: keep the run on the phone and post it when we're back.
+      if (isNetworkError(e)) {
+        await queueOffline("run", `Run on ${segment.name}`, [segmentId, user.deviceId, finalTrace, maxSpeedRef.current]);
+        Alert.alert(
+          "Saved offline",
+          "No connection right now -- your run is saved on your phone and will be posted to the board as soon as you're back online.",
+          [{ text: "OK", onPress: () => navigation.goBack() }]
+        );
+        return;
+      }
       Alert.alert("Run not counted", e.message || "Unknown error", [
         { text: "OK", onPress: () => navigation.goBack() },
       ]);
@@ -301,6 +313,8 @@ export default function RecordRunScreen({ route, navigation }: Props) {
     }
 
     finishedRef.current = false;
+    // Picked up from the background track timer: keep its run so far.
+    const handed = takeover ? takeOverTrackTimer(segmentId) : null;
     // This track is being timed on purpose -- the background timer stands down.
     suppressTrackTimer(segmentId, true);
     alongRef.current = 0;
@@ -311,6 +325,26 @@ export default function RecordRunScreen({ route, navigation }: Props) {
     maxSpeedRef.current = 0;
     setMaxSpeedKmh(0);
     startTimeRef.current = Date.now();
+    if (handed && handed.trace.length > 0) {
+      const cumDist = cumDistRef.current;
+      for (const p of handed.trace) {
+        const gap = lastFixTRef.current ? p.t - lastFixTRef.current : 1000;
+        lastFixTRef.current = p.t;
+        alongRef.current = advanceAlongPolyline(segment.points, cumDist, p, alongRef.current, aheadWindowM(gap)).distanceAlongM;
+      }
+      // Checkpoints already behind you don't flash now.
+      const cps = checkpointsRef.current;
+      while (nextCheckpointRef.current < cps.length - 1 && alongRef.current >= cps[nextCheckpointRef.current].distanceM) {
+        nextCheckpointRef.current += 1;
+      }
+      startTimeRef.current = handed.trace[0].t;
+      setTrace(handed.trace);
+      maxSpeedRef.current = handed.maxSpeedKmh;
+      setMaxSpeedKmh(handed.maxSpeedKmh);
+      const total = cumDist[cumDist.length - 1] ?? 0;
+      setProgress(total > 0 ? Math.min(1, alongRef.current / total) : 0);
+      setElapsedMs(Date.now() - handed.trace[0].t);
+    }
     setRecording(true);
 
     setBackgroundLocationListener(handleLocationPoints, "run");
@@ -430,6 +464,8 @@ export default function RecordRunScreen({ route, navigation }: Props) {
           />
         )}
         <RacerMarkers racers={nearbyRacers} onSelect={challengeRacer} />
+        {/* No signal: the roads saved for offline. */}
+        <OfflineRoads center={myPos} />
       </MapView>
       {minimap && <MinimapFrame headingDeg={camera.mode === "heading" ? heading : 0} />}
 
@@ -446,7 +482,11 @@ export default function RecordRunScreen({ route, navigation }: Props) {
       {/* Starts below the x / MAP row rather than covering it. */}
       <View style={[styles.hud, { top: insets.top + 56 }]}>
         <Text style={styles.segmentName}>{segment.name}</Text>
-        {autoStart && <Text style={styles.autoBadge}>AUTO-DETECTED -- RACING STARTED AUTOMATICALLY</Text>}
+        {autoStart && (
+          <Text style={styles.autoBadge}>
+            {takeover ? "PICKED UP FROM THE TRACK TIMER -- STILL TIMING" : "AUTO-DETECTED -- RACING STARTED AUTOMATICALLY"}
+          </Text>
+        )}
         <Text style={styles.time}>{formatDuration(elapsedMs)}</Text>
         {ghost ? (
           deltaMs != null && (

@@ -219,31 +219,68 @@ function publicUser(user) {
     displayName: user.displayName,
     createdAt: user.createdAt,
     car: user.car || null,
+    garage: garageOf(user),
   };
 }
 
-// The car you drive -- make, model and horsepower -- for HP-matched races
-// and to show next to your name. Everything optional except a sane HP.
+// The car you drive -- make, model, horsepower, and optionally year and
+// type -- for HP-matched races and to show next to your name. Everything
+// optional except a sane HP. Returns null to clear, undefined if invalid.
 const MAX_CAR_HP = 2000;
+const CAR_TYPES = ["car", "sports", "suv", "truck", "van", "motorcycle", "electric"];
+const MAX_GARAGE = 10;
+function cleanText(v, max) {
+  return String(v == null ? "" : v)
+    .normalize("NFKC")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
 function sanitizeCar(body) {
   if (!body || body.car === null) return null;
   const src = body.car || body;
   const hp = Math.round(Number(src.hp));
   if (!Number.isFinite(hp) || hp < 1 || hp > MAX_CAR_HP) return undefined;
-  const clean = (v, max) =>
-    String(v == null ? "" : v)
-      .normalize("NFKC")
-      .replace(/[\u200B-\u200D\uFEFF]/g, "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, max);
-  return { make: clean(src.make, 30), model: clean(src.model, 40), hp };
+  const car = { make: cleanText(src.make, 30), model: cleanText(src.model, 40), hp };
+  if (src.year != null && src.year !== "") {
+    const year = Math.round(Number(src.year));
+    const maxYear = new Date().getUTCFullYear() + 1;
+    if (!Number.isFinite(year) || year < 1900 || year > maxYear) return undefined;
+    car.year = year;
+  }
+  if (src.type != null && src.type !== "") {
+    if (!CAR_TYPES.includes(src.type)) return undefined;
+    car.type = src.type;
+  }
+  if (typeof src.id === "string" && /^[A-Za-z0-9_-]{1,40}$/.test(src.id)) car.id = src.id;
+  return car;
+}
+
+// Your vehicles. Older accounts only ever had one `car`: that's the garage.
+function garageOf(user) {
+  if (Array.isArray(user.garage) && user.garage.length > 0) return user.garage;
+  return user.car ? [{ ...user.car, id: user.car.id || "car1" }] : [];
+}
+
+// When a drive actually happened: the end of its trace. Drives recorded
+// with no signal are uploaded later (offline mode), and should still count
+// for the day they were driven. Falls back to now for nonsense times.
+const MAX_OFFLINE_AGE_MS = 60 * 24 * 3600 * 1000;
+function driveTime(trace) {
+  const end = Number(trace && trace.length ? trace[trace.length - 1].t : NaN);
+  const now = Date.now();
+  if (!Number.isFinite(end) || end > now + 60000 || end < now - MAX_OFFLINE_AGE_MS) return new Date(now).toISOString();
+  return new Date(Math.min(end, now)).toISOString();
 }
 
 // "350 HP" or "Mustang GT -- 450 HP", for showing on boards.
 function carSummary(car) {
   if (!car) return null;
-  return { make: car.make || "", model: car.model || "", hp: car.hp };
+  const out = { make: car.make || "", model: car.model || "", hp: car.hp };
+  if (car.year) out.year = car.year;
+  if (car.type) out.type = car.type;
+  return out;
 }
 
 // Nothing on a public road gets past this, so anything above it is a GPS
@@ -369,7 +406,7 @@ function tryCreateRun(state, segment, user, cleanTrace, maxSpeedKmh) {
     maxSpeedKmh: safeMaxSpeedKmh,
     splitsMs,
     trace: cleanTrace,
-    recordedAt: new Date().toISOString(),
+    recordedAt: driveTime(cleanTrace),
   };
   state.runs.push(run);
 
@@ -414,6 +451,7 @@ function segmentSummary(dbState, segment) {
     bestTimeUser: best ? dbState.users.find((u) => u.id === best.userId)?.displayName ?? "Unknown" : null,
     creatorId: segment.creatorId,
     isPrivate: !!segment.isPrivate,
+    offroad: !!segment.offroad,
   };
 }
 
@@ -573,8 +611,22 @@ function soloTimeEligible(run) {
 
 // Personal bests and world boards are kept per distance and per shape; a
 // loop's key gets a ":loop" suffix.
+// Off-road shapes have their own boards too: "dirt" (straight across open
+// ground to a flag) and "dirtloop" (out to a flag and back).
+const SOLO_SHAPES = ["sprint", "loop", "dirt", "dirtloop"];
+const RACE_SHAPES = ["road", "dirt", "dirtloop"];
 function soloBestKey(distanceKey, shape) {
-  return shape === "loop" ? `${distanceKey}:loop` : distanceKey;
+  return !shape || shape === "sprint" ? distanceKey : `${distanceKey}:${shape}`;
+}
+
+// Off-road courses don't follow roads: a straight line to a flag the
+// distance away, or out to a flag halfway and straight back.
+function buildOffroadCourse(start, bearingDeg, targetM, shape) {
+  if (shape === "dirtloop") {
+    const turn = destinationPoint(start, bearingDeg, targetM / 2);
+    return { points: [start, turn, start], distanceM: targetM, offroad: true };
+  }
+  return { points: [start, destinationPoint(start, bearingDeg, targetM)], distanceM: targetM, offroad: true };
 }
 
 // A finished racer's own side of a race, normalized for the client.
@@ -627,6 +679,7 @@ function raceSummary(dbState, race, viewerUserId, { includeCourse = false } = {}
     directionKey: dirKey,
     directionLabel: dir.label,
     directionBearing: dir.bearing,
+    shape: race.shape || "road",
     status: race.status,
     createdAt: race.createdAt,
     raceStartAt: race.raceStartAt || null,
@@ -817,7 +870,48 @@ route("PUT", "/api/users/:deviceId/car", async ({ res, params, body }) => {
   const state = await db.load();
   const user = findUserByDevice(state, params.deviceId);
   if (!user) return sendJson(res, 404, { error: "User not found." });
-  user.car = car;
+  if (car) {
+    // Saving "your car" edits the active vehicle in the garage (or adds it).
+    const garage = garageOf(user).slice();
+    const activeId = (user.car && user.car.id) || (garage[0] && garage[0].id);
+    const idx = garage.findIndex((c) => c.id === (car.id || activeId));
+    const saved = { ...car, id: car.id || activeId || db.id("car") };
+    if (idx >= 0) garage[idx] = saved;
+    else garage.push(saved);
+    user.garage = garage.slice(0, MAX_GARAGE);
+    user.car = saved;
+  } else {
+    user.car = null;
+  }
+  await db.save(state);
+  sendJson(res, 200, publicUser(user));
+});
+
+// The whole garage at once: every vehicle you drive, and which one you're
+// in right now (that one is your `car` for matching and boards).
+route("PUT", "/api/users/:deviceId/garage", async ({ res, params, body }) => {
+  const list = Array.isArray(body.cars) ? body.cars : null;
+  if (!list) return sendJson(res, 400, { error: "cars must be a list." });
+  if (list.length > MAX_GARAGE) return sendJson(res, 400, { error: `At most ${MAX_GARAGE} vehicles.` });
+  const cars = [];
+  const seen = new Set();
+  for (const c of list) {
+    const clean = sanitizeCar({ car: c });
+    if (!clean) {
+      return sendJson(res, 400, {
+        error: `Each vehicle needs a horsepower from 1 to ${MAX_CAR_HP}, a year from 1900 on, and a known type.`,
+      });
+    }
+    let id = clean.id && !seen.has(clean.id) ? clean.id : db.id("car");
+    seen.add(id);
+    cars.push({ ...clean, id });
+  }
+  const state = await db.load();
+  const user = findUserByDevice(state, params.deviceId);
+  if (!user) return sendJson(res, 404, { error: "User not found." });
+  user.garage = cars;
+  const active = cars.find((c) => c.id === body.activeId) || cars[0] || null;
+  user.car = active;
   await db.save(state);
   sendJson(res, 200, publicUser(user));
 });
@@ -843,7 +937,7 @@ route("GET", "/api/segments", async ({ res, query }) => {
 // first timed run (see tryCreateRun) -- the response carries both the
 // segment and (if the trace was a valid, plausible run) that first run.
 route("POST", "/api/segments", async ({ res, body }) => {
-  const { name, trace, deviceId, maxSpeedKmh, isPrivate } = body;
+  const { name, trace, deviceId, maxSpeedKmh, isPrivate, offroad } = body;
   if (!name || !Array.isArray(trace) || trace.length < 2) {
     return sendJson(res, 400, {
       error: "name and a trace of at least 2 {lat,lng,t} points are required",
@@ -867,6 +961,8 @@ route("POST", "/api/segments", async ({ res, body }) => {
     lengthM: Math.round(geo.polylineLength(cleanPoints)),
     creatorId: creator.id,
     isPrivate: !!isPrivate,
+    // A trail / dirt track rather than a road (shown with an OFFROAD badge).
+    offroad: !!offroad,
     createdAt: new Date().toISOString(),
   };
   state.segments.push(segment);
@@ -875,6 +971,50 @@ route("POST", "/api/segments", async ({ res, body }) => {
 
   await db.save(state);
   sendJson(res, 201, { ...segmentSummary(state, segment), run, runError: run ? null : runError });
+});
+
+// A track built on the map instead of driven: just the line, no first run
+// (there's no drive to time). Its board stays empty until someone races it.
+const DRAWN_MIN_M = 100;
+const DRAWN_MAX_M = 50000;
+const DRAWN_MAX_POINTS = 5000;
+route("POST", "/api/segments/drawn", async ({ res, body }) => {
+  const { deviceId, isPrivate, offroad } = body;
+  const name = cleanText(body.name, 60);
+  if (!name) return sendJson(res, 400, { error: "Give the track a name." });
+  if (!Array.isArray(body.points) || body.points.length < 2 || body.points.length > DRAWN_MAX_POINTS) {
+    return sendJson(res, 400, { error: `A track needs between 2 and ${DRAWN_MAX_POINTS} points.` });
+  }
+  const points = [];
+  for (const p of body.points) {
+    const lat = Number(p && p.lat);
+    const lng = Number(p && p.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+      return sendJson(res, 400, { error: "Some of the track's points aren't real places." });
+    }
+    points.push({ lat, lng });
+  }
+  const lengthM = Math.round(geo.polylineLength(points));
+  if (lengthM < DRAWN_MIN_M || lengthM > DRAWN_MAX_M) {
+    return sendJson(res, 400, { error: `A track has to be between ${DRAWN_MIN_M} m and ${DRAWN_MAX_M / 1000} km long.` });
+  }
+  const state = await db.load();
+  const creator = findUserByDevice(state, deviceId);
+  if (!creator) return sendJson(res, 400, { error: "Unknown deviceId; register the user first." });
+  const segment = {
+    id: db.id("seg"),
+    name,
+    points,
+    lengthM,
+    creatorId: creator.id,
+    isPrivate: !!isPrivate,
+    offroad: !!offroad,
+    drawn: true,
+    createdAt: new Date().toISOString(),
+  };
+  state.segments.push(segment);
+  await db.save(state);
+  sendJson(res, 201, { ...segmentSummary(state, segment), run: null, runError: null });
 });
 
 // Flip a segment you created between private and public -- the "start
@@ -1353,7 +1493,7 @@ route("POST", "/api/trips", async ({ res, body }) => {
     avgSpeedKmh,
     maxSpeedKmh: safeMaxSpeedKmh,
     estimatedDurationMs,
-    recordedAt: new Date().toISOString(),
+    recordedAt: driveTime(cleanTrace),
   };
   state.trips = state.trips || [];
   state.trips.push(trip);
@@ -1411,8 +1551,11 @@ const GLOBAL_STATS_METRICS = ["topSpeed", "distance", "avgSpeed", "wins", "soloQ
 const SOLO_METRIC_DISTANCE = { soloQuarter: "quarter", soloMile: "mile", soloFive: "five" };
 function parseSoloMetric(metric) {
   if (SOLO_METRIC_DISTANCE[metric]) return { key: SOLO_METRIC_DISTANCE[metric], shape: "sprint" };
-  const m = /^(solo|loop):([a-z0-9]+)$/i.exec(metric || "");
-  if (m && RACE_DISTANCES[m[2]]) return { key: m[2], shape: m[1] === "loop" ? "loop" : "sprint" };
+  const m = /^(solo|loop|dirt|dirtloop):([a-z0-9]+)$/i.exec(metric || "");
+  if (m && RACE_DISTANCES[m[2]]) {
+    const prefix = m[1].toLowerCase();
+    return { key: m[2], shape: prefix === "solo" ? "sprint" : prefix };
+  }
   return null;
 }
 
@@ -1648,6 +1791,9 @@ route("POST", "/api/races", async ({ res, body }) => {
     });
   }
   const directionKey = RACE_DIRECTIONS[body.directionKey] ? body.directionKey : DEFAULT_RACE_DIRECTION;
+  // "road" (a road course), or off-road: "dirt" (straight across open
+  // ground to a flag) or "dirtloop" (out to a flag and back).
+  const shape = RACE_SHAPES.includes(body.shape) ? body.shape : "road";
 
   const state = await db.load();
   const fromUser = findUserByDevice(state, fromDeviceId);
@@ -1674,6 +1820,7 @@ route("POST", "/api/races", async ({ res, body }) => {
     toUserId: toUser.id,
     distanceKey,
     directionKey,
+    shape,
     status: "pending",
     createdAt: new Date().toISOString(),
     respondedAt: null,
@@ -1762,10 +1909,15 @@ route("POST", "/api/races/:id/respond", async ({ res, params, body }) => {
     const dist = RACE_DISTANCES[race.distanceKey];
     const dirKey = RACE_DIRECTIONS[race.directionKey] ? race.directionKey : DEFAULT_RACE_DIRECTION;
     if (Number.isFinite(lat) && Number.isFinite(lng) && dist) {
-      try {
-        race.course = await buildRaceCourse({ lat, lng }, RACE_DIRECTIONS[dirKey].bearing, dist.meters);
-      } catch (e) {
-        race.course = null;
+      if (race.shape === "dirt" || race.shape === "dirtloop") {
+        // Off-road: flags across open ground, no roads to look up.
+        race.course = buildOffroadCourse({ lat, lng }, RACE_DIRECTIONS[dirKey].bearing, dist.meters, race.shape);
+      } else {
+        try {
+          race.course = await buildRaceCourse({ lat, lng }, RACE_DIRECTIONS[dirKey].bearing, dist.meters);
+        } catch (e) {
+          race.course = null;
+        }
       }
     }
   } else {
@@ -1978,14 +2130,20 @@ route("POST", "/api/solo", async ({ res, body }) => {
   const directionKey = RACE_DIRECTIONS[body.directionKey] ? body.directionKey : DEFAULT_RACE_DIRECTION;
   const lat = Number(body.lat);
   const lng = Number(body.lng);
-  const shape = body.shape === "loop" ? "loop" : "sprint";
+  const shape = SOLO_SHAPES.includes(body.shape) ? body.shape : "sprint";
+  const offroad = shape === "dirt" || shape === "dirtloop";
 
   const state = await db.load();
   const me = findUserByDevice(state, deviceId);
   if (!me) return sendJson(res, 400, { error: "Unknown deviceId." });
 
   let course = null;
-  if (Number.isFinite(lat) && Number.isFinite(lng)) {
+  if (offroad) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return sendJson(res, 400, { error: "An off-road run needs your position to place the flag." });
+    }
+    course = buildOffroadCourse({ lat, lng }, RACE_DIRECTIONS[directionKey].bearing, RACE_DISTANCES[distanceKey].meters, shape);
+  } else if (Number.isFinite(lat) && Number.isFinite(lng)) {
     try {
       course =
         shape === "loop"
@@ -2107,9 +2265,13 @@ route("GET", "/api/users/:deviceId/solo", async ({ res, params }) => {
   const loopBests = {};
   const view = (b) =>
     b ? { durationMs: b.durationMs, avgSpeedKmh: b.avgSpeedKmh, maxSpeedKmh: b.maxSpeedKmh, finishedAt: b.finishedAt } : null;
+  const dirtBests = {};
+  const dirtLoopBests = {};
   for (const key of Object.keys(RACE_DISTANCES)) {
     bests[key] = view(bestSoloResult(state, user.id, key, null, "sprint"));
     loopBests[key] = view(bestSoloResult(state, user.id, key, null, "loop"));
+    dirtBests[key] = view(bestSoloResult(state, user.id, key, null, "dirt"));
+    dirtLoopBests[key] = view(bestSoloResult(state, user.id, key, null, "dirtloop"));
   }
   const runs = (state.soloRuns || [])
     .filter((r) => r.userId === user.id && r.status === "finished" && r.result)
@@ -2127,7 +2289,7 @@ route("GET", "/api/users/:deviceId/solo", async ({ res, params }) => {
       shape: r.shape || "sprint",
       recordedAt: r.finishedAt,
     }));
-  sendJson(res, 200, { bests, loopBests, runs });
+  sendJson(res, 200, { bests, loopBests, dirtBests, dirtLoopBests, runs });
 });
 
 // "Clear whatever's open between us and let me challenge them again." The

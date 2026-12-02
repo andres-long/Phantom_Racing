@@ -13,6 +13,7 @@ import {
   MapBounds,
   RaceDistanceKey,
   SoloShape,
+  RaceShape,
   RaceDirectionKey,
   RaceChallenge,
   BusyDrive,
@@ -36,6 +37,7 @@ import { feedMinimap, setMinimapUnits } from "../minimap";
 import { goToTrackStart } from "../goToTrack";
 import { isHpMatch, carLabel } from "../utils/car";
 import VehicleMarker from "../components/VehicleMarker";
+import OfflineRoads from "../components/OfflineRoads";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Home">;
 
@@ -83,6 +85,11 @@ function regionToBounds(region: Region): MapBounds {
 // speed, and any recorded tracks close enough to be worth racing right now.
 // Browsing the full list of every track ever recorded lives one tap away
 // (the "All tracks" button), since that's a secondary, occasional action.
+// " -- OFF-ROAD" etc. after a race's distance/direction.
+function raceShapeLabel(shape?: RaceShape) {
+  return shape === "dirt" ? " -- OFF-ROAD" : shape === "dirtloop" ? " -- OFF-ROAD, FLAG & BACK" : "";
+}
+
 export default function HomeScreen({ navigation, route }: Props) {
   const { user, vehicleStyle, incognito, voiceEnabled, units, showTracks, setShowTracks } = useUser();
   useEffect(() => {
@@ -159,6 +166,8 @@ export default function HomeScreen({ navigation, route }: Props) {
   // roads); raceStep drives what the selected-player card shows next.
   const [selectedUser, setSelectedUser] = useState<PresenceUser | null>(null);
   const [raceStep, setRaceStep] = useState<"closed" | "distance" | "direction" | "waiting">("closed");
+  // Road race, or off-road (to a flag / flag & back).
+  const [raceShape, setRaceShape] = useState<RaceShape>("road");
   // Speed readout back to 0 when fixes stop arriving -- the watcher only
   // reports after you've moved a few metres, so stopping froze the last
   // speed on screen. Held in a ref for the focus effect's GPS callback.
@@ -324,7 +333,8 @@ export default function HomeScreen({ navigation, route }: Props) {
             loc.coords.speed != null && loc.coords.speed >= 0 ? loc.coords.speed * 3.6 : null
           );
           if (course != null) setHeading(course);
-        } else if (validHeading != null) {
+        } else if (validHeading != null && validHeading !== 0) {
+          // (0 is usually "no idea" on Android, not north.)
           setHeading(validHeading);
         }
         latestPosRef.current = { coords: pos, heading: validHeading };
@@ -597,10 +607,11 @@ export default function HomeScreen({ navigation, route }: Props) {
         user.deviceId,
         selectedUser.deviceId,
         pendingDistanceKey,
-        directionKey
+        directionKey,
+        raceShape
       );
       setPendingRaceId(race.id);
-      setPendingDistanceLabel(`${race.distanceLabel} ${race.directionLabel}`);
+      setPendingDistanceLabel(`${race.distanceLabel} ${race.directionLabel}${raceShapeLabel(race.shape)}`);
       setRaceStep("waiting");
     } catch (e: any) {
       setRaceError(e.message || "Couldn't send the race request.");
@@ -623,10 +634,11 @@ export default function HomeScreen({ navigation, route }: Props) {
         user.deviceId,
         selectedUser.deviceId,
         pendingDistanceKey,
-        pendingDirectionKey ?? "north"
+        pendingDirectionKey ?? "north",
+        raceShape
       );
       setPendingRaceId(race.id);
-      setPendingDistanceLabel(`${race.distanceLabel} ${race.directionLabel}`);
+      setPendingDistanceLabel(`${race.distanceLabel} ${race.directionLabel}${raceShapeLabel(race.shape)}`);
       setRaceStep("waiting");
     } catch (e: any) {
       setRaceError(e.message || "Couldn't clear that race.");
@@ -863,6 +875,8 @@ export default function HomeScreen({ navigation, route }: Props) {
             </React.Fragment>
           );
         })}
+        {/* No signal: the roads saved for offline. */}
+        <OfflineRoads center={userPos} />
       </MapView>
 
       {/* Two rows: your name gets the full width on its own row (it used to
@@ -1189,6 +1203,37 @@ export default function HomeScreen({ navigation, route }: Props) {
           {raceStep === "distance" && (
             <>
               <Text style={styles.cardMeta}>Pick a distance to race {selectedUser.displayName}</Text>
+              {/* Road, or off-road across open ground to a flag. */}
+              <View style={[styles.distanceRow, { marginBottom: 8 }]}>
+                {([
+                  ["road", "ROAD"],
+                  ["dirt", "OFF-ROAD: FLAG"],
+                  ["dirtloop", "OFF-ROAD: FLAG & BACK"],
+                ] as [RaceShape, string][]).map(([k, label]) => (
+                  <Pressable
+                    key={k}
+                    style={[
+                      styles.distanceOption,
+                      k !== "road" && styles.dirtOption,
+                      raceShape === k && (k === "road" ? styles.shapePickedRoad : styles.shapePickedDirt),
+                    ]}
+                    onPress={() => setRaceShape(k)}
+                  >
+                    <Text
+                      style={[styles.distanceOptionText, k !== "road" && styles.dirtOptionText, { fontSize: 10 }]}
+                      numberOfLines={2}
+                    >
+                      {label}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              {raceShape !== "road" && (
+                <Text style={styles.cardMeta}>
+                  No roads -- a flag goes the race distance away{raceShape === "dirtloop" ? " (out and back)" : ""}, and
+                  each of you picks your own line across the ground. Only where off-road driving is allowed.
+                </Text>
+              )}
               <View style={styles.distanceGrid}>
                 {RACE_DISTANCES.map((d) => (
                   <Pressable
@@ -1207,8 +1252,9 @@ export default function HomeScreen({ navigation, route }: Props) {
           {raceStep === "direction" && (
             <>
               <Text style={styles.cardMeta}>
-                Which way are you racing? Only distance covered that way counts, so pick the direction
-                the road actually goes.
+                {raceShape === "road"
+                  ? "Which way are you racing? Only distance covered that way counts, so pick the direction the road actually goes."
+                  : "Which way is the open ground? The flag goes that way."}
               </Text>
               <View style={styles.distanceRow}>
                 {RACE_DIRECTIONS.map((d) => (
@@ -1294,12 +1340,39 @@ export default function HomeScreen({ navigation, route }: Props) {
                   <Text style={styles.distanceOptionText}>LOOP</Text>
                 </Pressable>
               </View>
+              {/* Off-road: no roads -- straight across open ground. */}
+              <Text style={[styles.cardMeta, { marginTop: 12 }]}>
+                OFF-ROAD: no roads, just a flag. Race straight to it across dirt, sand or fields, or out to it and back.
+                Only where off-road driving is allowed.
+              </Text>
+              <View style={styles.distanceRow}>
+                <Pressable
+                  style={[styles.distanceOption, styles.dirtOption]}
+                  onPress={() => {
+                    setSoloShape("dirt");
+                    setSoloStep("direction");
+                  }}
+                >
+                  <Text style={[styles.distanceOptionText, styles.dirtOptionText]}>TO THE FLAG</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.distanceOption, styles.dirtOption]}
+                  onPress={() => {
+                    setSoloShape("dirtloop");
+                    setSoloStep("direction");
+                  }}
+                >
+                  <Text style={[styles.distanceOptionText, styles.dirtOptionText]}>FLAG & BACK</Text>
+                </Pressable>
+              </View>
             </>
           ) : (
             <>
               <Text style={styles.cardMeta}>
                 {soloShape === "loop"
                   ? "Which way should the loop head out first?"
+                  : soloShape === "dirt" || soloShape === "dirtloop"
+                  ? "Which way is the open ground? The flag goes that way."
                   : "Which way? Pick the direction the road actually goes."}
               </Text>
               <View style={styles.distanceRow}>
@@ -1335,6 +1408,7 @@ export default function HomeScreen({ navigation, route }: Props) {
             {incomingRace.opponentDisplayName}
             {incomingRace.opponentCar ? ` (${carLabel(incomingRace.opponentCar)})` : ""} wants to race you --{" "}
             {incomingRace.distanceLabel} {incomingRace.directionLabel}
+            {raceShapeLabel(incomingRace.shape)}
           </Text>
           <View style={styles.cardActions}>
             <NeonButton
@@ -1365,7 +1439,13 @@ export default function HomeScreen({ navigation, route }: Props) {
           <NeonButton
             label="+ SEGMENT"
             variant="outline"
-            onPress={() => navigation.navigate("CreateSegment")}
+            onPress={() =>
+              Alert.alert("New track", "Record it by driving it, or build it on the map without driving.", [
+                { text: "Cancel", style: "cancel" },
+                { text: "Build on the map", onPress: () => navigation.navigate("BuildTrack") },
+                { text: "Drive it", onPress: () => navigation.navigate("CreateSegment") },
+              ])
+            }
             style={styles.fabRowButton}
           />
           <NeonButton
@@ -1389,6 +1469,10 @@ export default function HomeScreen({ navigation, route }: Props) {
 }
 
 const styles = StyleSheet.create({
+  dirtOption: { borderColor: "#c8894a" },
+  shapePickedRoad: { backgroundColor: colors.cyanDim, borderColor: colors.cyan },
+  shapePickedDirt: { backgroundColor: "rgba(200, 137, 74, 0.2)" },
+  dirtOptionText: { color: "#e3ac5f" },
   container: { flex: 1, backgroundColor: colors.bg },
   centered: { alignItems: "center", justifyContent: "center" },
   topBar: {
@@ -1526,7 +1610,7 @@ const styles = StyleSheet.create({
   otherUserLabelMatch: { borderColor: colors.gold },
   matchRow: { flexDirection: "row", gap: 8, marginTop: 8, marginBottom: 6 },
   matchChip: { borderWidth: 1, borderColor: colors.panelBorder, borderRadius: 14, paddingVertical: 6, paddingHorizontal: 12 },
-  matchChipActive: { borderColor: colors.gold, backgroundColor: "rgba(255, 207, 61, 0.12)" },
+  matchChipActive: { borderColor: colors.gold, backgroundColor: colors.goldDim },
   matchChipText: { color: colors.textSecondary, fontSize: 10, fontWeight: "800", letterSpacing: 1 },
   matchChipTextActive: { color: colors.gold },
   matchHint: { color: colors.textMuted, fontSize: 12, marginVertical: 6 },

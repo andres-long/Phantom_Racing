@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { RootStackParamList, LatLng, SoloRun, SoloFinishResponse } from "../types";
 import { api } from "../api/client";
+import { queueOffline, isNetworkError } from "../offline";
 import { useUser } from "../context/UserContext";
 import { useProximityVoiceContext } from "../context/ProximityVoiceContext";
 import { formatDuration, cumulativeDistances } from "../utils/geo";
@@ -26,11 +27,13 @@ import { directionalProgressM } from "../raceDirections";
 import { recordSpeed, flushTopSpeed } from "../topSpeed";
 import { useStaleSpeedReset } from "../utils/speed";
 import { CourseFollower } from "../courseFollower";
+import { OffroadCourse } from "../offroadCourse";
 import { feedTrackTimer } from "../trackTimer";
 import { useFollowCamera } from "../hooks/useFollowCamera";
 import MapCameraControls from "../components/MapCameraButtons";
 import MinimapFrame from "../components/MinimapFrame";
 import { useMinimapMode, setMinimapRoute } from "../minimap";
+import OfflineRoads from "../components/OfflineRoads";
 
 type Props = NativeStackScreenProps<RootStackParamList, "SoloRun">;
 
@@ -50,7 +53,9 @@ type Phase = "locating" | "ready" | "countdown" | "running" | "saving" | "done" 
 export default function SoloRunScreen({ route, navigation }: Props) {
   const { distanceKey, directionKey } = route.params;
   const shape = route.params.shape ?? "sprint";
-  const isLoop = shape === "loop";
+  // Off-road: flags across open ground instead of a road course.
+  const isDirt = shape === "dirt" || shape === "dirtloop";
+  const isLoop = shape === "loop" || shape === "dirtloop";
   const { user, vehicleStyle, units } = useUser();
   const { reportPosition } = useProximityVoiceContext();
   const insets = useSafeAreaInsets();
@@ -79,7 +84,7 @@ export default function SoloRunScreen({ route, navigation }: Props) {
   const maxSpeedRef = useRef(0);
   const finishedRef = useRef(false);
   const lastFixTRef = useRef(0);
-  const followerRef = useRef<CourseFollower | null>(null);
+  const followerRef = useRef<CourseFollower | OffroadCourse | null>(null);
   const [rerouting, setRerouting] = useState(false);
   const camera = useFollowCamera(mapRef);
   const [minimap] = useMinimapMode();
@@ -257,7 +262,9 @@ export default function SoloRunScreen({ route, navigation }: Props) {
       lastFixTRef.current = 0;
       followerRef.current =
         courseRef.current && courseRef.current.length >= 2
-          ? new CourseFollower(courseRef.current, targetRef.current, isLoop)
+          ? isDirt
+            ? new OffroadCourse(courseRef.current, targetRef.current)
+            : new CourseFollower(courseRef.current, targetRef.current, isLoop)
           : null;
       maxSpeedRef.current = 0;
       startPointRef.current = null;
@@ -281,6 +288,19 @@ export default function SoloRunScreen({ route, navigation }: Props) {
       setResult(res);
       go("done");
     } catch (e: any) {
+      if (isNetworkError(e)) {
+        await queueOffline("solo", `Solo run (${r.distanceLabel ?? "run"})`, [
+          r.id,
+          user.deviceId,
+          durationMs,
+          covered,
+          avg,
+          maxSpeedRef.current,
+        ]);
+        setErrorText("No connection right now -- your run is saved on your phone and will be posted as soon as you're back online.");
+        go("error");
+        return;
+      }
       setErrorText(e.message || "Couldn't save your run.");
       go("error");
     }
@@ -364,7 +384,9 @@ export default function SoloRunScreen({ route, navigation }: Props) {
 
   const target = targetRef.current || run?.distanceM || 0;
   const progressPct = target > 0 ? Math.min(1, distanceM / target) : 0;
-  const label = isLoop
+  const label = isDirt
+    ? `${run?.distanceLabel ?? ""} ${isLoop ? "FLAG & BACK" : "TO THE FLAG"}`.trim()
+    : isLoop
     ? `${run?.distanceLabel ?? ""} LOOP`.trim()
     : `${run?.distanceLabel ?? ""} ${run?.directionLabel ?? ""}`.trim();
 
@@ -382,7 +404,27 @@ export default function SoloRunScreen({ route, navigation }: Props) {
             : undefined
         }
       >
-        {course && course.length >= 2 && (
+        {course && course.length >= 2 && isDirt && (
+          <>
+            {/* Off-road: a dotted line as the crow flies, and the flags. */}
+            <Polyline
+              coordinates={course.map((p) => ({ latitude: p.lat, longitude: p.lng }))}
+              strokeColor={colors.gold}
+              strokeWidth={3}
+              lineDashPattern={[10, 10]}
+            />
+            {course.slice(1).map((p, i) => (
+              <Marker key={`flag${i}`} coordinate={{ latitude: p.lat, longitude: p.lng }} anchor={{ x: 0.5, y: 0.5 }}>
+                <View style={styles.finishPin}>
+                  <Text style={styles.finishPinText}>
+                    {course.length >= 3 && i === 0 ? "TURN FLAG" : isLoop ? "FLAG -- BACK HERE" : "FLAG"}
+                  </Text>
+                </View>
+              </Marker>
+            ))}
+          </>
+        )}
+        {course && course.length >= 2 && !isDirt && (
           <>
             <Polyline
               coordinates={course.map((p) => ({ latitude: p.lat, longitude: p.lng }))}
@@ -410,6 +452,8 @@ export default function SoloRunScreen({ route, navigation }: Props) {
             <VehicleMarker vehicleStyle={vehicleStyle} />
           </Marker>
         )}
+        {/* No signal: the roads saved for offline. */}
+        <OfflineRoads center={myPos} />
       </MapView>
       {minimap && <MinimapFrame headingDeg={camera.mode === "heading" ? heading : 0} />}
 
@@ -425,10 +469,14 @@ export default function SoloRunScreen({ route, navigation }: Props) {
       {/* Lined up, waiting for you to go. */}
       {phase === "ready" && (
         <View style={[styles.hud, { top: insets.top + TOP_BUTTON_ROW_H }]}>
-          <Text style={styles.hudLabel}>{isLoop ? "SOLO LOOP" : "SOLO RUN"}</Text>
+          <Text style={styles.hudLabel}>{isDirt ? "OFF-ROAD" : isLoop ? "SOLO LOOP" : "SOLO RUN"}</Text>
           <Text style={styles.hudTitle}>{label}</Text>
           <Text style={styles.hudHint}>
-            {course && isLoop
+            {isDirt
+              ? `${
+                  isLoop ? "Out to the flag and back here" : "Straight to the flag"
+                } -- no roads, pick your own line across the ground. Get within 25 m of a flag to reach it. Only drive where off-road driving is allowed.`
+              : course && isLoop
               ? `Follow the gold line round and back to where you are now -- heads out ${
                   run?.directionLabel ?? ""
                 } first. It's ${formatDistanceShort(run?.courseDistanceM ?? 0, units)} of real road${
@@ -458,7 +506,14 @@ export default function SoloRunScreen({ route, navigation }: Props) {
             {displaySpeedKmh(speedKmh, units)} {speedUnit(units)}
             {"   "}
             <Text style={styles.remaining}>
-              {rerouting ? "NEW ROUTE TO THE FINISH..." : `${formatDistanceShort(Math.max(0, target - distanceM), units)} to go`}
+              {rerouting
+                ? "NEW ROUTE TO THE FINISH..."
+                : isDirt && myPos && followerRef.current instanceof OffroadCourse
+                ? (() => {
+                    const f = (followerRef.current as OffroadCourse).nextFlag(myPos);
+                    return `${f.isTurn ? "Turn flag" : "Flag"} ${formatDistanceShort(f.distanceM, units)} away`;
+                  })()
+                : `${formatDistanceShort(Math.max(0, target - distanceM), units)} to go`}
             </Text>
           </Text>
           <View style={styles.progressTrack}>

@@ -24,7 +24,10 @@ import RaceResultScreen from "../screens/RaceResultScreen";
 import SoloRunScreen from "../screens/SoloRunScreen";
 import ShareDriveScreen from "../screens/ShareDriveScreen";
 import MinimapScreen from "../screens/MinimapScreen";
+import OfflineMapsScreen from "../screens/OfflineMapsScreen";
+import BuildTrackScreen from "../screens/BuildTrackScreen";
 import TrackTimerToast from "../components/TrackTimerToast";
+import OfflineBanner from "../components/OfflineBanner";
 import { navigationRef } from "./navigationRef";
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -91,6 +94,7 @@ export default function AppNavigator() {
               options={{ ...headerOptions, headerShown: true, title: "ALL TRACKS" }}
             />
             <Stack.Screen name="CreateSegment" component={CreateSegmentScreen} />
+            <Stack.Screen name="BuildTrack" component={BuildTrackScreen} />
             <Stack.Screen name="RecordRun" component={RecordRunScreen} />
             <Stack.Screen name="RunSummary" component={RunSummaryScreen} />
             <Stack.Screen name="GoTo" component={GoToScreen} />
@@ -121,12 +125,19 @@ export default function AppNavigator() {
             <Stack.Screen name="SoloRun" component={SoloRunScreen} />
             <Stack.Screen name="ShareDrive" component={ShareDriveScreen} />
             <Stack.Screen name="Minimap" component={MinimapScreen} options={{ animation: "fade" }} />
+            <Stack.Screen
+              name="OfflineMaps"
+              component={OfflineMapsScreen}
+              options={{ ...headerOptions, headerShown: true, title: "OFFLINE" }}
+            />
           </>
         )}
       </Stack.Navigator>
       </NavigationContainer>
       {/* Times you through any track you drive, whatever screen is up. */}
       <TrackTimerToast />
+      {/* No connection: say so, and how many drives are waiting to upload. */}
+      <OfflineBanner />
       <MinimapDeepLink />
     </ProximityVoiceProvider>
   );

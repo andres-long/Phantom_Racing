@@ -11,7 +11,7 @@ import { useEffect, useState } from "react";
 import { AppState, Linking } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { PhantomOverlay } from "./native/phantomOverlay";
-import { haversine } from "./utils/geo";
+import { CourseTracker } from "./utils/course";
 import type { LatLng } from "./types";
 
 // ---- Minimap mode on the driving screens ---------------------------------
@@ -56,23 +56,8 @@ export type MinimapMarker = LatLng & { kind: "racer" | "match" | "finish" };
 
 let lastPos: LatLng | null = null;
 let course: number | null = null;
-let anchor: LatLng | null = null;
-let moveBearing: number | null = null;
+const courseTracker = new CourseTracker();
 let speedText = { value: 0, unit: "km/h" };
-
-function bearingDeg(a: LatLng, b: LatLng) {
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const y = Math.sin(toRad(b.lng - a.lng)) * Math.cos(toRad(b.lat));
-  const x =
-    Math.cos(toRad(a.lat)) * Math.sin(toRad(b.lat)) -
-    Math.sin(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.cos(toRad(b.lng - a.lng));
-  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
-}
-
-function angleDiff(a: number, b: number) {
-  const d = Math.abs(((a - b) % 360) + 360) % 360;
-  return d > 180 ? 360 - d : d;
-}
 
 // Units for the bubble's speed readout (the app's setting).
 export function setMinimapUnits(imperial: boolean) {
@@ -83,19 +68,9 @@ export function setMinimapUnits(imperial: boolean) {
 export function feedMinimap(p: { lat: number; lng: number; heading?: number | null; speedKmh?: number }) {
   if (!Number.isFinite(p.lat) || !Number.isFinite(p.lng)) return;
   const pos = { lat: p.lat, lng: p.lng };
-  // Same rules as the driving screens' camera: which way you've actually
-  // moved beats a GPS heading that disagrees (or Android's bogus 0).
-  if (!anchor) anchor = pos;
-  else if (haversine(anchor, pos) >= 8) {
-    moveBearing = bearingDeg(anchor, pos);
-    anchor = pos;
-  }
+  // Same course as the driving screens' camera (utils/course.ts).
   const speed = p.speedKmh ?? 0;
-  let gps = p.heading != null && p.heading >= 0 && speed >= 10 ? p.heading : null;
-  if (gps === 0 && (moveBearing == null || angleDiff(moveBearing, 0) > 45)) gps = null;
-  if (gps != null && moveBearing != null && angleDiff(gps, moveBearing) > 70) gps = null;
-  if (gps != null) course = gps;
-  else if (moveBearing != null && speed >= 4) course = moveBearing;
+  course = courseTracker.update(pos, p.heading, p.speedKmh ?? null);
   lastPos = pos;
   const shown = speedText.unit === "mph" ? speed * 0.621371 : speed;
   speedText = { ...speedText, value: Math.round(shown) };

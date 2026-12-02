@@ -29,6 +29,8 @@ export default function TrackTimerToast() {
   const insets = useSafeAreaInsets();
   const [status, setStatus] = useState<TrackTimerStatus>(getTrackTimerStatus());
   const [now, setNow] = useState(Date.now());
+  // The timing tag, tapped open: view the track / record it properly.
+  const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
     setTrackTimerUser(user?.deviceId ?? null);
@@ -38,7 +40,10 @@ export default function TrackTimerToast() {
 
   // The tag's clock ticks between fixes.
   useEffect(() => {
-    if (status.kind !== "timing") return;
+    if (status.kind !== "timing") {
+      setExpanded(false);
+      return;
+    }
     const t = setInterval(() => setNow(Date.now()), 200);
     return () => clearInterval(t);
   }, [status.kind]);
@@ -65,6 +70,8 @@ export default function TrackTimerToast() {
   if (status.kind === "saved") {
     const openSaved = () => {
       dismissTrackTimerResult();
+      // Saved offline: nothing to open yet.
+      if (!status.segmentId) return;
       if (navigationRef.isReady()) {
         navigationRef.navigate("Leaderboard", { segmentId: status.segmentId, segmentName: status.segmentName });
       }
@@ -78,7 +85,11 @@ export default function TrackTimerToast() {
           {status.segmentName}
         </Text>
         <Text style={styles.cardRank}>
-          {status.result ? `Your time: ${formatDuration(status.result.durationMs)} -- the one to beat` : "Race it next time you pass"}
+          {status.result
+            ? `Your time: ${formatDuration(status.result.durationMs)} -- the one to beat`
+            : status.segmentId
+            ? "Race it next time you pass"
+            : "It goes up as soon as you're back online"}
         </Text>
         <Text style={[styles.cardHint, { marginTop: 6 }]}>Tap for its leaderboard</Text>
         <Pressable style={styles.close} onPress={() => dismissTrackTimerResult()} hitSlop={10}>
@@ -123,15 +134,48 @@ export default function TrackTimerToast() {
     );
   }
 
-  if (status.kind === "timing" || status.kind === "saving") {
+  if (status.kind === "saving") {
     return (
       <View pointerEvents="none" style={[styles.tag, { top: insets.top + 12 }]}>
         <View style={styles.dot} />
         <Text style={styles.tagText} numberOfLines={1}>
-          {status.kind === "timing"
-            ? `TIMING: ${status.segmentName}  ${formatDuration(Math.max(0, now - status.startedAt))}`
-            : `SAVING: ${status.segmentName}`}
+          {`SAVING: ${status.segmentName}`}
         </Text>
+      </View>
+    );
+  }
+
+  if (status.kind === "timing") {
+    // Backwards copies of a track ("rev:...") aren't a real track yet.
+    const realTrack = !status.segmentId.startsWith("rev:");
+    const viewTrack = () => {
+      setExpanded(false);
+      if (navigationRef.isReady()) navigationRef.navigate("RecordRun", { segmentId: status.segmentId });
+    };
+    const recordIt = () => {
+      setExpanded(false);
+      if (navigationRef.isReady()) {
+        navigationRef.navigate("RecordRun", { segmentId: status.segmentId, autoStart: true, takeover: true });
+      }
+    };
+    return (
+      <View style={[styles.tagWrap, { top: insets.top + 12 }]}>
+        <Pressable style={styles.tagInline} onPress={() => setExpanded((e) => !e)} hitSlop={8}>
+          <View style={styles.dot} />
+          <Text style={styles.tagText} numberOfLines={1}>
+            {`TIMING: ${status.segmentName}  ${formatDuration(Math.max(0, now - status.startedAt))}`}
+          </Text>
+        </Pressable>
+        {expanded && realTrack && (
+          <View style={styles.tagMenu}>
+            <Pressable style={styles.tagButton} onPress={viewTrack}>
+              <Text style={styles.tagButtonText}>VIEW TRACK</Text>
+            </Pressable>
+            <Pressable style={[styles.tagButton, styles.tagButtonGold]} onPress={recordIt}>
+              <Text style={[styles.tagButtonText, { color: colors.bg }]}>RECORD IT</Text>
+            </Pressable>
+          </View>
+        )}
       </View>
     );
   }
@@ -243,11 +287,29 @@ function SuggestCard({ status, top }: { status: Extract<TrackTimerStatus, { kind
 }
 
 const styles = StyleSheet.create({
+  // Top right: clear of every screen's x / MAP buttons on the left.
+  tagWrap: { position: "absolute", right: 12, maxWidth: "62%", alignItems: "flex-end" },
+  tagMenu: { flexDirection: "row", gap: 8, marginTop: 6 },
+  tagButton: {
+    ...panelStyle,
+    borderColor: colors.gold,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  tagButtonGold: { backgroundColor: colors.gold },
+  tagButtonText: { color: colors.gold, fontSize: 11, fontWeight: "900", letterSpacing: 1 },
   tag: {
     position: "absolute",
-    // Top right: clear of every screen's x / MAP buttons on the left.
     right: 12,
     maxWidth: "58%",
+    flexDirection: "row",
+    alignItems: "center",
+    ...panelStyle,
+    borderColor: colors.gold,
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+  },
+  tagInline: {
     flexDirection: "row",
     alignItems: "center",
     ...panelStyle,

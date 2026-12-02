@@ -10,6 +10,7 @@ import { useUser } from "../context/UserContext";
 import { useProximityVoiceContext } from "../context/ProximityVoiceContext";
 import { formatDuration, cumulativeDistances, haversine } from "../utils/geo";
 import { CourseFollower } from "../courseFollower";
+import { OffroadCourse } from "../offroadCourse";
 import { displaySpeedKmh, speedUnit, formatDistanceShort } from "../utils/units";
 import { colors, fonts, panelStyle } from "../theme";
 import { tronMapStyle } from "../mapStyle";
@@ -31,6 +32,7 @@ import { useFollowCamera } from "../hooks/useFollowCamera";
 import MapCameraControls from "../components/MapCameraButtons";
 import MinimapFrame from "../components/MinimapFrame";
 import { useMinimapMode, setMinimapRoute } from "../minimap";
+import OfflineRoads from "../components/OfflineRoads";
 
 // Your own driven line is thinned to a point every this-many metres, and
 // halved again if it gets huge -- a 200 mile race would otherwise draw tens
@@ -71,6 +73,7 @@ export default function RaceLiveScreen({ route, navigation }: Props) {
 
   const [phase, setPhase] = useState<"loading" | "countdown" | "racing" | "ending">("loading");
   const [race, setRace] = useState<RaceChallenge | null>(null);
+  const isOffroad = race?.shape === "dirt" || race?.shape === "dirtloop";
   const [loadError, setLoadError] = useState<string | null>(null);
   const [countdownS, setCountdownS] = useState<number | null>(null);
   const [myPos, setMyPos] = useState<LatLng | null>(null);
@@ -80,7 +83,9 @@ export default function RaceLiveScreen({ route, navigation }: Props) {
   const [distanceCoveredM, setDistanceCoveredM] = useState(0);
   // Laying a new course after you left the old one.
   const [rerouting, setRerouting] = useState(false);
-  const followerRef = useRef<CourseFollower | null>(null);
+  const followerRef = useRef<CourseFollower | OffroadCourse | null>(null);
+  // Off-road race: flags across open ground (set when the race loads).
+  const offroadRef = useRef(false);
   const [speedKmh, setSpeedKmh] = useState(0);
   const [opponentProgress, setOpponentProgress] = useState<RaceProgress | null>(null);
 
@@ -145,7 +150,7 @@ export default function RaceLiveScreen({ route, navigation }: Props) {
         if (status !== "granted") return;
         const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
         setMyPos({ lat: loc.coords.latitude, lng: loc.coords.longitude });
-        if (loc.coords.heading != null && loc.coords.heading >= 0) setHeading(loc.coords.heading);
+        if (loc.coords.heading != null && loc.coords.heading > 0) setHeading(loc.coords.heading);
       } catch {
         // No fix yet -- the marker just won't show until tracking starts.
       }
@@ -194,6 +199,7 @@ export default function RaceLiveScreen({ route, navigation }: Props) {
         }
         targetDistanceRef.current = r.courseDistanceM || r.distanceM;
         directionRef.current = r.directionKey || "north";
+        offroadRef.current = r.shape === "dirt" || r.shape === "dirtloop";
         if (r.course && r.course.length >= 2) {
           courseRef.current = r.course;
           courseCumRef.current = cumulativeDistances(r.course);
@@ -377,7 +383,9 @@ export default function RaceLiveScreen({ route, navigation }: Props) {
       // Leave the course and it lays a new one from where you are to the
       // same finish line instead of stalling the race (CourseFollower).
       if (!followerRef.current) {
-        followerRef.current = new CourseFollower(courseRef.current, targetDistanceRef.current, false);
+        followerRef.current = offroadRef.current
+          ? new OffroadCourse(courseRef.current, targetDistanceRef.current)
+          : new CourseFollower(courseRef.current, targetDistanceRef.current, false);
       }
       const follower = followerRef.current;
       let reachedEnd = false;
@@ -572,20 +580,29 @@ export default function RaceLiveScreen({ route, navigation }: Props) {
             : FALLBACK_REGION
         }
       >
-        {/* The course: the road to drive, and where it ends. */}
+        {/* The course: the road to drive, and where it ends -- or, off-road,
+            a dotted line as the crow flies and the flags. */}
         {course && course.length >= 2 && (
           <>
             <Polyline
               coordinates={course.map((p) => ({ latitude: p.lat, longitude: p.lng }))}
               strokeColor={colors.gold}
-              strokeWidth={7}
+              strokeWidth={isOffroad ? 3 : 7}
+              lineDashPattern={isOffroad ? [10, 10] : undefined}
             />
+            {isOffroad && course.length >= 3 && (
+              <Marker coordinate={{ latitude: course[1].lat, longitude: course[1].lng }} anchor={{ x: 0.5, y: 0.5 }}>
+                <View style={styles.finishPin}>
+                  <Text style={styles.finishPinText}>TURN FLAG</Text>
+                </View>
+              </Marker>
+            )}
             <Marker
               coordinate={{ latitude: course[course.length - 1].lat, longitude: course[course.length - 1].lng }}
               anchor={{ x: 0.5, y: 0.5 }}
             >
               <View style={styles.finishPin}>
-                <Text style={styles.finishPinText}>FINISH</Text>
+                <Text style={styles.finishPinText}>{isOffroad ? "FLAG -- FINISH" : "FINISH"}</Text>
               </View>
             </Marker>
           </>
@@ -608,6 +625,8 @@ export default function RaceLiveScreen({ route, navigation }: Props) {
             <VehicleMarker vehicleStyle={vehicleStyle} />
           </Marker>
         )}
+        {/* No signal: the roads saved for offline. */}
+        <OfflineRoads center={myPos} />
       </MapView>
       {minimap && <MinimapFrame headingDeg={camera.mode === "heading" ? heading : 0} />}
 
@@ -645,11 +664,21 @@ export default function RaceLiveScreen({ route, navigation }: Props) {
       {(phase === "racing" || phase === "ending") && (
         <View style={[styles.hud, { top: insets.top + TOP_BUTTON_ROW_H }]}>
           <Text style={styles.raceLabel} numberOfLines={1}>
-            {race.distanceLabel} {race.directionLabel} VS {race.opponentDisplayName}
+            {race.distanceLabel} {race.directionLabel}
+            {isOffroad ? " OFF-ROAD" : ""} VS {race.opponentDisplayName}
           </Text>
           {course && (
             <Text style={styles.courseHint}>
-              {rerouting ? "Off the course -- new route to the finish..." : "Follow the gold line"}
+              {isOffroad
+                ? myPos && followerRef.current instanceof OffroadCourse
+                  ? (() => {
+                      const f = (followerRef.current as OffroadCourse).nextFlag(myPos);
+                      return `${f.isTurn ? "Turn flag" : "Flag"} ${formatDistanceShort(f.distanceM, units)} away -- any line you like`;
+                    })()
+                  : "Head for the flag -- any line you like"
+                : rerouting
+                ? "Off the course -- new route to the finish..."
+                : "Follow the gold line"}
             </Text>
           )}
           <Text style={styles.time}>{formatDuration(elapsedMs)}</Text>

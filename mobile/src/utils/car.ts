@@ -1,4 +1,4 @@
-import { Car } from "../types";
+import { Car, CarType } from "../types";
 
 // HP-matched racing: two cars are a fair match when their horsepower is
 // within this much of each other (relative to the stronger car).
@@ -10,10 +10,24 @@ export function isHpMatch(mine: Car | null | undefined, theirs: Car | null | und
   return hi > 0 && Math.abs(mine.hp - theirs.hp) / hi <= HP_MATCH_TOLERANCE;
 }
 
-// "Mustang GT -- 450 HP", or just "450 HP".
+export const CAR_TYPES: { key: CarType; label: string }[] = [
+  { key: "car", label: "CAR" },
+  { key: "sports", label: "SPORTS" },
+  { key: "suv", label: "SUV" },
+  { key: "truck", label: "TRUCK" },
+  { key: "van", label: "VAN" },
+  { key: "motorcycle", label: "BIKE" },
+  { key: "electric", label: "EV" },
+];
+
+export function carTypeLabel(type: CarType | undefined) {
+  return CAR_TYPES.find((t) => t.key === type)?.label ?? "";
+}
+
+// "2020 Ford Mustang GT -- 450 HP", or just "450 HP".
 export function carLabel(car: Car | null | undefined): string {
   if (!car) return "";
-  const name = [car.make, car.model].filter(Boolean).join(" ").trim();
+  const name = [car.year ? String(car.year) : "", car.make, car.model].filter(Boolean).join(" ").trim();
   return name ? `${name} -- ${car.hp} HP` : `${car.hp} HP`;
 }
 

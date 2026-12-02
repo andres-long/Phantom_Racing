@@ -148,6 +148,11 @@ export default function AllSegmentsScreen({ navigation }: Props) {
                     <Text style={styles.privateBadgeText}>PRIVATE</Text>
                   </View>
                 )}
+                {item.offroad && (
+                  <View style={[styles.privateBadge, styles.offroadBadge]}>
+                    <Text style={[styles.privateBadgeText, styles.offroadBadgeText]}>OFFROAD</Text>
+                  </View>
+                )}
               </View>
               <TrackPreview points={item.points} />
               <Text style={styles.cardMeta}>
@@ -255,6 +260,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
   },
   privateBadgeText: { color: colors.racePrimary, fontSize: 9, fontWeight: "800", letterSpacing: 0.5 },
+  // Earthy, whatever the look.
+  offroadBadge: { borderColor: "#c8894a", marginLeft: 6 },
+  offroadBadgeText: { color: "#c8894a" },
   cardMeta: { color: colors.textSecondary, fontSize: 13, marginTop: 2 },
   cardActions: { flexDirection: "row", marginTop: 14, gap: 10 },
   cardButton: { flex: 1 },

@@ -7,6 +7,7 @@ import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { RootStackParamList, LatLng, PresenceUser } from "../types";
 import { api } from "../api/client";
+import { queueOffline, isNetworkError } from "../offline";
 import { useUser } from "../context/UserContext";
 import { polylineLength, thinForDisplay } from "../utils/geo";
 import { displaySpeedKmh, speedUnit } from "../utils/units";
@@ -32,6 +33,7 @@ import MapCameraControls from "../components/MapCameraButtons";
 import MinimapFrame from "../components/MinimapFrame";
 import { useMinimapMode } from "../minimap";
 import { recordSpeed, flushTopSpeed } from "../topSpeed";
+import OfflineRoads from "../components/OfflineRoads";
 
 type Props = NativeStackScreenProps<RootStackParamList, "CreateSegment">;
 type TracePoint = LatLng & { t: number };
@@ -61,6 +63,8 @@ export default function CreateSegmentScreen({ navigation }: Props) {
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState("");
   const [isPrivate, setIsPrivate] = useState(false);
+  // A trail / dirt track rather than a road.
+  const [offroad, setOffroad] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const maxSpeedRef = useRef(0);
   const mapRef = useRef<MapView | null>(null);
@@ -126,7 +130,7 @@ export default function CreateSegmentScreen({ navigation }: Props) {
         const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
         if (!cancelled) {
           setMyPos({ lat: loc.coords.latitude, lng: loc.coords.longitude });
-          if (loc.coords.heading != null && loc.coords.heading >= 0) {
+          if (loc.coords.heading != null && loc.coords.heading > 0) {
             setHeading(loc.coords.heading);
           }
           setLocationReady(true);
@@ -216,7 +220,7 @@ export default function CreateSegmentScreen({ navigation }: Props) {
     }
     setSubmitting(true);
     try {
-      const segment = await api.createSegment(name.trim(), trace, user.deviceId, maxSpeedRef.current, isPrivate);
+      const segment = await api.createSegment(name.trim(), trace, user.deviceId, maxSpeedRef.current, isPrivate, offroad);
       // Timeable in the background from your very next pass.
       refreshTrackTimerTracks();
       if (segment.run) {
@@ -235,6 +239,15 @@ export default function CreateSegmentScreen({ navigation }: Props) {
         navigation.goBack();
       }
     } catch (e: any) {
+      if (isNetworkError(e)) {
+        await queueOffline("segment", `New track "${name.trim()}"`, [name.trim(), trace, user.deviceId, maxSpeedRef.current, isPrivate, offroad]);
+        Alert.alert(
+          "Saved offline",
+          `No connection right now -- "${name.trim()}" is saved on your phone and will be created, with this drive as its first time, as soon as you're back online.`
+        );
+        navigation.goBack();
+        return;
+      }
       Alert.alert("Couldn't save segment", e.message || "Unknown error");
     } finally {
       setSubmitting(false);
@@ -283,6 +296,8 @@ export default function CreateSegmentScreen({ navigation }: Props) {
           </Marker>
         )}
         <RacerMarkers racers={nearbyRacers} onSelect={challengeRacer} />
+        {/* No signal: the roads saved for offline. */}
+        <OfflineRoads center={myPos} />
       </MapView>
       {minimap && <MinimapFrame headingDeg={camera.mode === "heading" ? heading : 0} />}
 
@@ -351,6 +366,23 @@ export default function CreateSegmentScreen({ navigation }: Props) {
               onValueChange={setIsPrivate}
               trackColor={{ false: colors.panelBorder, true: colors.racePrimaryDim }}
               thumbColor={isPrivate ? colors.racePrimary : colors.textMuted}
+              ios_backgroundColor={colors.panelBorder}
+            />
+          </View>
+          <View style={styles.privateRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.privateLabel}>Off-road track</Text>
+              <Text style={styles.privateHint}>
+                {offroad
+                  ? "Dirt, trail or open ground -- marked OFFROAD on the map and lists."
+                  : "A road track. Turn on if this runs off the road."}
+              </Text>
+            </View>
+            <Switch
+              value={offroad}
+              onValueChange={setOffroad}
+              trackColor={{ false: colors.panelBorder, true: colors.racePrimaryDim }}
+              thumbColor={offroad ? colors.racePrimary : colors.textMuted}
               ios_backgroundColor={colors.panelBorder}
             />
           </View>

@@ -118,7 +118,7 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     borderWidth: 1.5,
     borderColor: colors.gold,
-    backgroundColor: "rgba(255, 207, 61, 0.12)",
+    backgroundColor: colors.goldDim,
     textAlign: "center",
     lineHeight: 25,
     marginRight: 14,

@@ -11,6 +11,8 @@ export type SegmentSummary = {
   bestTimeUser: string | null;
   creatorId: string;
   isPrivate: boolean;
+  // A trail / dirt track rather than a road.
+  offroad?: boolean;
 };
 
 export type LeaderboardEntry = {
@@ -80,7 +82,8 @@ export type CreateSegmentResponse = SegmentSummary & {
 };
 
 // The car you drive -- for HP-matched racing and to show by your name.
-export type Car = { make: string; model: string; hp: number };
+export type CarType = "car" | "sports" | "suv" | "truck" | "van" | "motorcycle" | "electric";
+export type Car = { id?: string; make: string; model: string; hp: number; year?: number; type?: CarType };
 
 export type User = {
   id: string;
@@ -88,6 +91,8 @@ export type User = {
   displayName: string;
   createdAt: string;
   car?: Car | null;
+  // Every vehicle you drive; `car` is the one you're in now.
+  garage?: Car[];
 };
 
 // ---- "Go To a place" (destination search + turn-by-turn + tracked trip) --
@@ -150,8 +155,10 @@ export type RaceDistanceKey =
   | "m200";
 
 // A solo run's course: straight out the chosen way, or a closed loop that
-// brings you back round to where you started.
-export type SoloShape = "sprint" | "loop";
+// brings you back round to where you started -- on roads; or off-road,
+// "dirt": straight across open ground to a flag, "dirtloop": out to a flag
+// and back. Each has its own boards.
+export type SoloShape = "sprint" | "loop" | "dirt" | "dirtloop";
 
 // Which way a race is run -- both racers agree up front, and only progress
 // in that direction counts (see raceDirections.ts).
@@ -176,8 +183,13 @@ export type RaceStatus = "pending" | "accepted" | "declined" | "cancelled" | "ex
 
 // Always from the current viewer's own side -- "my"/"opponent" rather than
 // "from"/"to" -- see raceSummary() on the backend for why.
+// A live race on roads, or off-road: "dirt" straight to a flag, "dirtloop"
+// out to a flag and back.
+export type RaceShape = "road" | "dirt" | "dirtloop";
+
 export type RaceChallenge = {
   id: string;
+  shape?: RaceShape;
   distanceKey: RaceDistanceKey;
   distanceM: number;
   distanceLabel: string;
@@ -292,7 +304,10 @@ export type GlobalStatsMetric =
   | "soloFive"
   // Any distance: `solo:<key>` for straight runs, `loop:<key>` for loops.
   | `solo:${RaceDistanceKey}`
-  | `loop:${RaceDistanceKey}`;
+  | `loop:${RaceDistanceKey}`
+  // Off-road boards.
+  | `dirt:${RaceDistanceKey}`
+  | `dirtloop:${RaceDistanceKey}`;
 
 export type GlobalStatsEntry = {
   rank: number;
@@ -366,6 +381,8 @@ export type SoloHistoryEntry = {
 export type SoloStatsResponse = {
   bests: Partial<Record<RaceDistanceKey, SoloBest | null>>;
   loopBests?: Partial<Record<RaceDistanceKey, SoloBest | null>>;
+  dirtBests?: Partial<Record<RaceDistanceKey, SoloBest | null>>;
+  dirtLoopBests?: Partial<Record<RaceDistanceKey, SoloBest | null>>;
   runs: SoloHistoryEntry[];
 };
 
@@ -399,7 +416,11 @@ export type RootStackParamList = {
   Home: { busy?: BusyDrive; challenge?: string } | undefined;
   AllSegments: undefined;
   CreateSegment: undefined;
-  RecordRun: { segmentId: string; autoStart?: boolean };
+  // Build a track on the map, without driving it.
+  BuildTrack: undefined;
+  // `takeover`: carry on the attempt the background track timer already
+  // has under way (you tapped "Record it" on its tag).
+  RecordRun: { segmentId: string; autoStart?: boolean; takeover?: boolean };
   RunSummary: { result: SubmitRunResponse; segmentName: string; segmentId: string };
   Leaderboard: { segmentId: string; segmentName: string };
   GoTo: undefined;
@@ -413,6 +434,8 @@ export type RootStackParamList = {
     // racing it.
     trackId?: string;
     trackName?: string;
+    // Off-road: straight at the destination, no roads, no re-routing.
+    offroad?: boolean;
   };
   // `route`: the line you drove, for sharing the trip.
   GoSummary: { result: SubmitTripResponse; route?: LatLng[]; trackId?: string; trackName?: string };
@@ -420,6 +443,8 @@ export type RootStackParamList = {
   // The round NFS-style minimap, full screen (also opened by the
   // home-screen widget).
   Minimap: undefined;
+  // Saved offline maps, and what works with no signal.
+  OfflineMaps: undefined;
   RaceLive: { raceId: string };
   SoloRun: { distanceKey: RaceDistanceKey; directionKey: RaceDirectionKey; shape?: SoloShape };
   RaceResult: { raceId: string };

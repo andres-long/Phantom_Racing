@@ -47,20 +47,23 @@ const METRICS: { key: GlobalStatsMetric; label: string }[] = [
 // Below those: fastest solo run at any distance (lowest time ranks first),
 // straight runs and loops on separate boards.
 function timeMetric(shape: SoloShape, key: RaceDistanceKey): GlobalStatsMetric {
-  return shape === "loop" ? `loop:${key}` : `solo:${key}`;
+  if (shape === "loop") return `loop:${key}`;
+  if (shape === "dirt") return `dirt:${key}`;
+  if (shape === "dirtloop") return `dirtloop:${key}`;
+  return `solo:${key}`;
 }
 
 function parseTimeMetric(metric: GlobalStatsMetric): { shape: SoloShape; key: RaceDistanceKey } | null {
   const legacy: Record<string, RaceDistanceKey> = { soloQuarter: "quarter", soloMile: "mile", soloFive: "five" };
   if (legacy[metric]) return { shape: "sprint", key: legacy[metric] };
-  const m = /^(solo|loop):(.+)$/.exec(metric);
-  return m ? { shape: m[1] === "loop" ? "loop" : "sprint", key: m[2] as RaceDistanceKey } : null;
+  const m = /^(solo|loop|dirt|dirtloop):(.+)$/.exec(metric);
+  return m ? { shape: (m[1] === "solo" ? "sprint" : m[1]) as SoloShape, key: m[2] as RaceDistanceKey } : null;
 }
 
 // A racer's best time for a board, from the per-distance map (with the
 // original three fields as a fallback for an older backend).
 function bestTimeMs(e: GlobalStatsEntry, shape: SoloShape, key: RaceDistanceKey): number | null {
-  const k = shape === "loop" ? `${key}:loop` : key;
+  const k = shape === "sprint" ? key : `${key}:${shape}`;
   const v = e.soloBestsMs?.[k];
   if (v != null) return v;
   if (shape === "sprint") {
@@ -71,17 +74,24 @@ function bestTimeMs(e: GlobalStatsEntry, shape: SoloShape, key: RaceDistanceKey)
   return null;
 }
 
+const SHAPE_LABELS: Record<SoloShape, string> = {
+  sprint: "STRAIGHT",
+  loop: "LOOP",
+  dirt: "DIRT",
+  dirtloop: "DIRT LOOP",
+};
+
 function ShapeSwitch({ shape, onChange }: { shape: SoloShape; onChange: (s: SoloShape) => void }) {
   return (
     <View style={styles.shapeSwitch}>
-      {(["sprint", "loop"] as SoloShape[]).map((sh) => (
+      {(["sprint", "loop", "dirt", "dirtloop"] as SoloShape[]).map((sh) => (
         <Pressable
           key={sh}
           style={[styles.shapeOption, shape === sh && styles.shapeOptionActive]}
           onPress={() => onChange(sh)}
         >
           <Text style={[styles.shapeText, shape === sh && styles.shapeTextActive]}>
-            {sh === "loop" ? "LOOP" : "STRAIGHT"}
+            {SHAPE_LABELS[sh]}
           </Text>
         </Pressable>
       ))}
@@ -261,7 +271,14 @@ function MyStats() {
   );
 
   const anyWeekly = weekly.some((p) => p.value > 0);
-  const bests = bestShape === "loop" ? solo?.loopBests : solo?.bests;
+  const bests =
+    bestShape === "loop"
+      ? solo?.loopBests
+      : bestShape === "dirt"
+      ? solo?.dirtBests
+      : bestShape === "dirtloop"
+      ? solo?.dirtLoopBests
+      : solo?.bests;
   const bestCount = RACE_DISTANCES.filter((d) => bests?.[d.key as RaceDistanceKey]).length;
 
   return (
@@ -345,13 +362,11 @@ function MyStats() {
 
           {/* Personal bests from solo runs -- straight runs and loops apart. */}
           <View style={styles.card}>
-            <View style={styles.cardHeaderRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.cardTitle}>BEST SOLO TIMES</Text>
-                <Text style={styles.cardSub}>
-                  {bestCount} of {RACE_DISTANCES.length} distances set
-                </Text>
-              </View>
+            <Text style={styles.cardTitle}>BEST SOLO TIMES</Text>
+            <Text style={styles.cardSub}>
+              {bestCount} of {RACE_DISTANCES.length} distances set
+            </Text>
+            <View style={{ marginBottom: 12 }}>
               <ShapeSwitch shape={bestShape} onChange={setBestShape} />
             </View>
             <View style={styles.bestGrid}>
@@ -543,7 +558,15 @@ function WorldStats() {
             <Text style={styles.footnote}>
               {data.totalRacers} racer{data.totalRacers === 1 ? "" : "s"} ranked worldwide
               {timeBoard
-                ? ` -- each racer's fastest solo ${timeBoard.shape === "loop" ? "loop" : "run"} at ${
+                ? ` -- each racer's fastest ${
+                    timeBoard.shape === "loop"
+                      ? "solo loop"
+                      : timeBoard.shape === "dirt"
+                      ? "off-road run to the flag"
+                      : timeBoard.shape === "dirtloop"
+                      ? "off-road flag & back"
+                      : "solo run"
+                  } at ${
                     RACE_DISTANCES.find((d) => d.key === timeBoard.key)?.label ?? "this distance"
                   }`
                 : metric === "wins"
@@ -648,15 +671,15 @@ const styles = StyleSheet.create({
   tabButtonTextActive: { color: colors.cyan },
   metricRow: { flexDirection: "row", gap: 8, paddingHorizontal: 20, paddingTop: 10 },
   timesLabel: { color: colors.textMuted, fontFamily: fonts.heading, fontSize: 11, letterSpacing: 1.5, marginRight: 4 },
-  shapeSwitch: { flexDirection: "row", gap: 6 },
+  shapeSwitch: { flexDirection: "row", flexWrap: "wrap", gap: 6, flexShrink: 1 },
   shapeOption: {
     borderWidth: 1,
     borderColor: colors.panelBorder,
     borderRadius: 14,
     paddingVertical: 5,
-    paddingHorizontal: 12,
+    paddingHorizontal: 9,
   },
-  shapeOptionActive: { borderColor: colors.gold, backgroundColor: "rgba(255, 207, 61, 0.12)" },
+  shapeOptionActive: { borderColor: colors.gold, backgroundColor: colors.goldDim },
   shapeText: { color: colors.textSecondary, fontSize: 10, fontWeight: "800", letterSpacing: 1 },
   shapeTextActive: { color: colors.gold },
   distanceScroll: { flexGrow: 0, marginTop: 8 },
@@ -695,7 +718,6 @@ const styles = StyleSheet.create({
   smallTile: { ...panelStyle, flexBasis: "47%", flexGrow: 1, paddingVertical: 14, paddingHorizontal: 12, alignItems: "center" },
   smallValue: { color: colors.textPrimary, fontFamily: fonts.display, fontSize: 28, lineHeight: 34, marginTop: 6 },
   card: { ...panelStyle, padding: 16, marginBottom: 14 },
-  cardHeaderRow: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
   cardTitle: { color: colors.textPrimary, fontFamily: fonts.heading, fontSize: 12, letterSpacing: 1.5 },
   cardSub: { color: colors.textMuted, fontSize: 11, marginTop: 3, marginBottom: 12 },
   bestGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
@@ -708,7 +730,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     alignItems: "center",
   },
-  bestCellSet: { borderColor: "rgba(255, 207, 61, 0.45)", backgroundColor: "rgba(255, 207, 61, 0.06)" },
+  bestCellSet: { borderColor: colors.gold, backgroundColor: colors.goldDim },
   bestSpeed: { color: colors.textMuted, fontSize: 9, marginTop: 2 },
   podium: { flexDirection: "row", alignItems: "flex-end", gap: 8, marginBottom: 16, marginTop: 4 },
   podiumCol: { flex: 1, alignItems: "center" },

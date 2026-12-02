@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { View, StyleSheet, LayoutChangeEvent } from "react-native";
 import Svg, { Path, Circle, Line, Text as SvgText, G, Defs, RadialGradient, Stop } from "react-native-svg";
-import { colors } from "../theme";
+import { colors, look } from "../theme";
 
 // Turns a full-screen map into an NFS-style round minimap: everything
 // outside a circle in the middle of the screen goes dark, with a glowing
@@ -39,8 +39,10 @@ export default function MinimapFrame({
   const nx = cx + Math.cos(nAngle) * (r + 16);
   const ny = cy + Math.sin(nAngle) * (r + 16);
 
+  // Agent look: just the four quarters, no fine ticks.
   const ticks = [];
   for (let i = 0; i < 72; i++) {
+    if (look.minimal && i % 18 !== 0) continue;
     const a = (i * 5 * Math.PI) / 180;
     const major = i % 9 === 0;
     const r1 = r + 4;
@@ -72,20 +74,35 @@ export default function MinimapFrame({
           <Path d={mask} fill={colors.bg} fillRule="evenodd" fillOpacity={0.96} />
           {/* Darker towards the rim, like a scope. */}
           <Circle cx={cx} cy={cy} r={r} fill="url(#vignette)" />
-          {/* Range rings. */}
-          <Circle cx={cx} cy={cy} r={r * 0.5} stroke={accent} strokeOpacity={0.18} strokeWidth={1} fill="none" />
-          <Line x1={cx - r} y1={cy} x2={cx + r} y2={cy} stroke={accent} strokeOpacity={0.1} strokeWidth={1} />
-          <Line x1={cx} y1={cy - r} x2={cx} y2={cy + r} stroke={accent} strokeOpacity={0.1} strokeWidth={1} />
+          {/* Range rings (not in the bare agent look). */}
+          {!look.minimal && (
+            <>
+              <Circle cx={cx} cy={cy} r={r * 0.5} stroke={accent} strokeOpacity={0.18} strokeWidth={1} fill="none" />
+              <Line x1={cx - r} y1={cy} x2={cx + r} y2={cy} stroke={accent} strokeOpacity={0.1} strokeWidth={1} />
+              <Line x1={cx} y1={cy - r} x2={cx} y2={cy + r} stroke={accent} strokeOpacity={0.1} strokeWidth={1} />
+            </>
+          )}
           {/* The glowing rim: a soft wide stroke under a crisp one. */}
-          <Circle cx={cx} cy={cy} r={r} stroke={accent} strokeOpacity={0.18} strokeWidth={12} fill="none" />
-          <Circle cx={cx} cy={cy} r={r} stroke={accent} strokeOpacity={0.35} strokeWidth={6} fill="none" />
-          <Circle cx={cx} cy={cy} r={r} stroke={accent} strokeWidth={2.5} fill="none" />
+          {!look.minimal && (
+            <>
+              <Circle cx={cx} cy={cy} r={r} stroke={accent} strokeOpacity={0.18} strokeWidth={12} fill="none" />
+              <Circle cx={cx} cy={cy} r={r} stroke={accent} strokeOpacity={0.35} strokeWidth={6} fill="none" />
+            </>
+          )}
+          <Circle cx={cx} cy={cy} r={r} stroke={accent} strokeWidth={look.minimal ? 1 : 2.5} fill="none" />
           <G>{ticks}</G>
-          <Circle cx={nx} cy={ny} r={11} fill={colors.bg} stroke={colors.racePrimary} strokeWidth={2} />
+          <Circle
+            cx={nx}
+            cy={ny}
+            r={11}
+            fill={colors.bg}
+            stroke={look.minimal ? colors.panelBorderStrong : colors.racePrimary}
+            strokeWidth={look.minimal ? 1 : 2}
+          />
           <SvgText
             x={nx}
             y={ny + 4.5}
-            fill={colors.racePrimary}
+            fill={look.minimal ? colors.textPrimary : colors.racePrimary}
             fontSize={13}
             fontWeight="900"
             textAnchor="middle"

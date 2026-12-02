@@ -79,7 +79,7 @@ const styles = StyleSheet.create({
     padding: 14,
     marginBottom: 10,
   },
-  rowLeader: { borderColor: colors.gold, backgroundColor: "rgba(255, 207, 61, 0.08)" },
+  rowLeader: { borderColor: colors.gold, backgroundColor: colors.goldDim },
   rank: { color: colors.cyan, fontFamily: fonts.heading, fontSize: 15, width: 40 },
   rankLeader: { color: colors.gold },
   name: { color: colors.textPrimary, fontWeight: "600", fontSize: 15 },

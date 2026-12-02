@@ -36,6 +36,7 @@ import {
   stopBackgroundTracking,
   requestBackgroundLocationPermission,
 } from "../backgroundLocation";
+import OfflineRoads from "../components/OfflineRoads";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Minimap">;
 
@@ -228,6 +229,8 @@ export default function MinimapScreen({ navigation }: Props) {
             <VehicleMarker vehicleStyle={vehicleStyle} />
           </Marker>
         )}
+        {/* No signal: the roads saved for offline. */}
+        <OfflineRoads center={myPos} />
       </MapView>
       <MinimapFrame headingDeg={camera.mode === "heading" ? heading : 0} sizeRatio={0.86} />
 

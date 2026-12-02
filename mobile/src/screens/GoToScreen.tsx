@@ -11,6 +11,7 @@ import { formatDistanceShort } from "../utils/units";
 import { colors, fonts, panelStyle } from "../theme";
 import { tronMapStyle } from "../mapStyle";
 import NeonButton from "../components/NeonButton";
+import { haversine } from "../utils/geo";
 import VehicleMarker from "../components/VehicleMarker";
 
 type Props = NativeStackScreenProps<RootStackParamList, "GoTo">;
@@ -191,6 +192,29 @@ export default function GoToScreen({ navigation }: Props) {
     });
   };
 
+  // Off-road: no road route -- straight at the destination across the
+  // ground, with an arrow pointing at it. Also the way out when there's no
+  // road route at all.
+  const startOffroad = async () => {
+    if (!destination || !myPos) return;
+    const { status } = await Location.requestForegroundPermissionsAsync();
+    if (status !== "granted") {
+      Alert.alert("Location permission needed", "Can't track a drive without location access.");
+      return;
+    }
+    const target = { lat: destination.lat, lng: destination.lng };
+    const distanceM = haversine(myPos, target);
+    navigation.replace("GoRace", {
+      destinationName: destination.name || destination.address,
+      destination: target,
+      route: [myPos, target],
+      distanceM,
+      // A rough guess: ~30 km/h across rough ground.
+      durationS: Math.round(distanceM / (30 / 3.6)),
+      offroad: true,
+    });
+  };
+
   const formatEta = (durationS: number) => {
     const totalMin = Math.round(durationS / 60);
     if (totalMin < 60) return `${totalMin} min`;
@@ -280,6 +304,14 @@ export default function GoToScreen({ navigation }: Props) {
           )}
           {searchError && <Text style={styles.errorText}>{searchError}</Text>}
           {routeError && <Text style={styles.errorText}>{routeError}</Text>}
+          {routeError && destination && myPos && (
+            <NeonButton
+              label="GO OFF-ROAD (STRAIGHT LINE)"
+              variant="outline"
+              onPress={startOffroad}
+              style={{ marginTop: 10 }}
+            />
+          )}
           {!loadingRoute && (
             <FlatList
               data={predictions}
@@ -312,6 +344,9 @@ export default function GoToScreen({ navigation }: Props) {
             <NeonButton label="START" onPress={start} style={styles.previewButton} />
             <NeonButton label="CHANGE" variant="outline" onPress={changeDestination} style={styles.previewButton} />
           </View>
+          <Pressable onPress={startOffroad} style={styles.offroadLink} hitSlop={8}>
+            <Text style={styles.offroadLinkText}>OR GO OFF-ROAD -- STRAIGHT THERE, NO ROADS</Text>
+          </Pressable>
         </View>
       )}
     </View>
@@ -320,6 +355,8 @@ export default function GoToScreen({ navigation }: Props) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.bg },
+  offroadLink: { alignItems: "center", paddingTop: 12 },
+  offroadLinkText: { color: "#e3ac5f", fontSize: 11, fontWeight: "800", letterSpacing: 1 },
   mapLoading: { alignItems: "center", justifyContent: "center" },
   cancelButton: {
     position: "absolute",

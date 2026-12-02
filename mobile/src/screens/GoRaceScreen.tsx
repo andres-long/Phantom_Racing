@@ -7,6 +7,7 @@ import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { RootStackParamList, LatLng, PresenceUser } from "../types";
 import { api } from "../api/client";
+import { queueOffline, isNetworkError } from "../offline";
 import { useUser } from "../context/UserContext";
 import { cumulativeDistances, projectOntoPolyline, haversine, formatDuration, resamplePolyline, thinForDisplay } from "../utils/geo";
 import { displaySpeedKmh, speedUnit, formatDistanceShort } from "../utils/units";
@@ -30,8 +31,13 @@ import { feedTrackTimer } from "../trackTimer";
 import { useFollowCamera } from "../hooks/useFollowCamera";
 import MapCameraControls from "../components/MapCameraButtons";
 import MinimapFrame from "../components/MinimapFrame";
+import TurnArrow from "../components/TurnArrow";
+import Svg, { Path } from "react-native-svg";
+import { bearingDeg } from "../utils/course";
+import { nextTurn, turnLabel, NextTurn } from "../utils/turns";
 import { useMinimapMode, setMinimapRoute } from "../minimap";
 import { recordSpeed, flushTopSpeed } from "../topSpeed";
+import OfflineRoads from "../components/OfflineRoads";
 
 type Props = NativeStackScreenProps<RootStackParamList, "GoRace">;
 type TracePoint = LatLng & { t: number };
@@ -56,8 +62,16 @@ const ARRIVAL_RADIUS_M = 40;
 // actually headed. Recording starts the moment this screen mounts -- by the
 // time you're here you already tapped START on GoToScreen's preview.
 export default function GoRaceScreen({ route, navigation }: Props) {
-  const { destinationName, destination, route: initialRoute, distanceM: initialDistanceM, durationS, trackId, trackName } =
-    route.params;
+  const {
+    destinationName,
+    destination,
+    route: initialRoute,
+    distanceM: initialDistanceM,
+    durationS,
+    trackId,
+    trackName,
+    offroad,
+  } = route.params;
   const { user, vehicleStyle, units } = useUser();
   const insets = useSafeAreaInsets();
 
@@ -75,6 +89,10 @@ export default function GoRaceScreen({ route, navigation }: Props) {
   const [maxSpeedKmh, setMaxSpeedKmh] = useState(0);
   const [distanceRemainingM, setDistanceRemainingM] = useState(initialDistanceM);
   const [progress, setProgress] = useState(0);
+  // The next left/right on the route ahead (see utils/turns.ts).
+  const [upcomingTurn, setUpcomingTurn] = useState<NextTurn>(null);
+  // Off-road: compass bearing from you to the destination.
+  const [targetBearing, setTargetBearing] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const mapRef = useRef<MapView | null>(null);
@@ -171,6 +189,25 @@ export default function GoRaceScreen({ route, navigation }: Props) {
         trackName,
       });
     } catch (e: any) {
+      // No signal: keep the trip for later.
+      if (isNetworkError(e)) {
+        await queueOffline("trip", `Drive to ${destinationName}`, [
+          user.deviceId,
+          destinationName,
+          destination,
+          finalTrace,
+          maxSpeedRef.current,
+          durationS,
+        ]);
+        if (trackId && arrived) {
+          navigation.replace("RecordRun", { segmentId: trackId });
+          return;
+        }
+        Alert.alert("Saved offline", "No connection right now -- your drive is saved on your phone and will upload when you're back online.", [
+          { text: "OK", onPress: () => navigation.goBack() },
+        ]);
+        return;
+      }
       // The drive there didn't save -- no matter, you're at the track.
       if (trackId && arrived) {
         navigation.replace("RecordRun", { segmentId: trackId });
@@ -226,11 +263,24 @@ export default function GoRaceScreen({ route, navigation }: Props) {
     }
 
     const lastPoint = newPoints[newPoints.length - 1];
+    // Off-road: no route to follow -- just how far it is, as the crow
+    // flies, and which way (the arrow at the top points at it).
+    if (offroad) {
+      const left = haversine({ lat: last.lat, lng: last.lng }, destination);
+      setDistanceRemainingM(left);
+      setProgress(initialDistanceM > 0 ? Math.max(0, Math.min(1, 1 - left / initialDistanceM)) : 0);
+      setTargetBearing(bearingDeg({ lat: last.lat, lng: last.lng }, destination));
+    }
     const cumDist = cumDistRef.current;
     const totalLength = cumDist[cumDist.length - 1] ?? 0;
-    const { distanceAlongM, lateralDistanceM } = projectOntoPolyline(plannedRouteRef.current, cumDist, lastPoint);
-    setDistanceRemainingM(Math.max(0, totalLength - distanceAlongM));
-    setProgress(totalLength > 0 ? Math.min(1, distanceAlongM / totalLength) : 0);
+    const { distanceAlongM, lateralDistanceM } = offroad
+      ? { distanceAlongM: 0, lateralDistanceM: 0 }
+      : projectOntoPolyline(plannedRouteRef.current, cumDist, lastPoint);
+    if (!offroad) {
+      setDistanceRemainingM(Math.max(0, totalLength - distanceAlongM));
+      setProgress(totalLength > 0 ? Math.min(1, distanceAlongM / totalLength) : 0);
+      setUpcomingTurn(nextTurn(plannedRouteRef.current, cumDist, distanceAlongM));
+    }
 
     if (lateralDistanceM > DEVIATION_THRESHOLD_M) {
       deviationStreakRef.current += 1;
@@ -350,8 +400,9 @@ export default function GoRaceScreen({ route, navigation }: Props) {
       >
         <Polyline
           coordinates={plannedCoords}
-          strokeColor={colors.cyan}
-          strokeWidth={4}
+          strokeColor={offroad ? colors.gold : colors.cyan}
+          strokeWidth={offroad ? 3 : 4}
+          lineDashPattern={offroad ? [10, 10] : undefined}
         />
         <Marker coordinate={{ latitude: destination.lat, longitude: destination.lng }} title={destinationName} pinColor={colors.gold} />
         {myPos && (
@@ -366,6 +417,8 @@ export default function GoRaceScreen({ route, navigation }: Props) {
           </Marker>
         )}
         <RacerMarkers racers={nearbyRacers} onSelect={challengeRacer} />
+        {/* No signal: the roads saved for offline. */}
+        <OfflineRoads center={myPos} />
       </MapView>
       {minimap && <MinimapFrame headingDeg={camera.mode === "heading" ? heading : 0} />}
 
@@ -386,23 +439,59 @@ export default function GoRaceScreen({ route, navigation }: Props) {
         <Text style={styles.menuButtonText}>MAP</Text>
       </Pressable>
 
-      {/* Starts below the x / MAP row rather than covering it. */}
-      <View style={[styles.hud, { top: insets.top + 56 }]}>
-        <Text style={styles.destName} numberOfLines={1}>
-          {destinationName}
-        </Text>
-        {rerouting && <Text style={styles.rerouteBadge}>REROUTING...</Text>}
-        <Text style={styles.time}>{formatDuration(elapsedMs)}</Text>
-        <Text style={styles.remaining}>
-          {formatDistance(distanceRemainingM)} left -- original ETA {formatEta(durationS)}
-        </Text>
-        <Text style={styles.speed}>
-          {displaySpeedKmh(speedKmh, units)} {speedUnit(units)}{"   "}
-          <Text style={styles.topSpeed}>top {displaySpeedKmh(maxSpeedKmh, units)}</Text>
-        </Text>
+      {/* Off-road: an arrow pointing straight at the destination. */}
+      {offroad && targetBearing != null && (
+        <View style={[styles.turnCard, { top: insets.top + 56 }]} pointerEvents="none">
+          <View style={{ transform: [{ rotate: `${(targetBearing - (camera.mode === "heading" ? heading : 0) + 360) % 360}deg` }] }}>
+            <Svg width={34} height={34} viewBox="0 0 24 24">
+              <Path d="M12 2 L19 20 L12 16 L5 20 Z" fill={colors.gold} />
+            </Svg>
+          </View>
+          <View>
+            <Text style={styles.turnDistance}>{formatDistance(distanceRemainingM)}</Text>
+            <Text style={styles.turnLabel}>OFF-ROAD -- STRAIGHT THERE</Text>
+          </View>
+        </View>
+      )}
+      {/* The next turn: small, at the top, so the road ahead stays clear. */}
+      {!offroad && upcomingTurn && (
+        <View style={[styles.turnCard, { top: insets.top + 56 }]} pointerEvents="none">
+          <TurnArrow kind={upcomingTurn.kind} />
+          <View>
+            <Text style={styles.turnDistance}>{formatDistance(upcomingTurn.distanceM)}</Text>
+            <Text style={styles.turnLabel}>{turnLabel(upcomingTurn.kind)}</Text>
+          </View>
+        </View>
+      )}
+      {rerouting && (
+        <Text style={[styles.rerouteBadge, { top: insets.top + (upcomingTurn ? 122 : 60) }]}>REROUTING...</Text>
+      )}
+
+      {/* Trip numbers in one slim strip at the bottom, out of your way. */}
+      <View style={styles.hud}>
+        <View style={styles.hudRow}>
+          <View style={styles.hudCell}>
+            <Text style={styles.time}>{formatDuration(elapsedMs)}</Text>
+            <Text style={styles.hudLabel}>TIME</Text>
+          </View>
+          <View style={styles.hudCell}>
+            <Text style={styles.hudValue}>{formatDistance(distanceRemainingM)}</Text>
+            <Text style={styles.hudLabel}>LEFT</Text>
+          </View>
+          <View style={styles.hudCell}>
+            <Text style={styles.hudValue}>
+              {displaySpeedKmh(speedKmh, units)}
+              <Text style={styles.hudUnit}> {speedUnit(units)}</Text>
+            </Text>
+            <Text style={styles.hudLabel}>TOP {displaySpeedKmh(maxSpeedKmh, units)}</Text>
+          </View>
+        </View>
         <View style={styles.progressTrack}>
           <View style={[styles.progressFill, { width: `${progress * 100}%` }]} />
         </View>
+        <Text style={styles.destName} numberOfLines={1}>
+          {destinationName} -- ETA {formatEta(durationS)}
+        </Text>
       </View>
 
       <NeonButton
@@ -419,7 +508,7 @@ export default function GoRaceScreen({ route, navigation }: Props) {
           busy={responding}
           onAccept={acceptIncoming}
           onDecline={() => respond(false, null)}
-          style={{ bottom: 110 }}
+          style={{ bottom: 190 }}
         />
       )}
     </View>
@@ -457,19 +546,43 @@ const styles = StyleSheet.create({
   menuButtonText: { color: colors.cyan, fontSize: 11, fontWeight: "800", letterSpacing: 1 },
   hud: {
     position: "absolute",
-    left: 20,
-    right: 20,
+    left: 16,
+    right: 16,
+    bottom: 92,
     ...panelStyle,
-    padding: 16,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
   },
-  destName: { color: colors.textSecondary, fontSize: 13, textAlign: "center", marginBottom: 4 },
-  rerouteBadge: { color: colors.gold, fontSize: 10, fontWeight: "700", textAlign: "center", marginBottom: 4, letterSpacing: 0.5 },
-  time: { color: colors.textPrimary, fontFamily: fonts.display, fontSize: 38, textAlign: "center" },
-  remaining: { color: colors.cyan, fontSize: 13, textAlign: "center", marginTop: 6 },
-  speed: { color: colors.textSecondary, fontSize: 14, textAlign: "center", marginTop: 8 },
-  topSpeed: { color: colors.textMuted, fontSize: 12 },
-  progressTrack: { height: 6, backgroundColor: colors.bgElevated, borderRadius: 3, marginTop: 12, overflow: "hidden" },
-  progressFill: { height: 6, backgroundColor: colors.cyan },
+  hudRow: { flexDirection: "row" },
+  hudCell: { flex: 1, alignItems: "center" },
+  hudValue: { color: colors.textPrimary, fontFamily: fonts.heading, fontSize: 16 },
+  hudUnit: { color: colors.textSecondary, fontSize: 10 },
+  hudLabel: { color: colors.textMuted, fontSize: 9, fontWeight: "700", letterSpacing: 1, marginTop: 2 },
+  destName: { color: colors.textMuted, fontSize: 10, textAlign: "center", marginTop: 6 },
+  rerouteBadge: {
+    position: "absolute",
+    alignSelf: "center",
+    color: colors.gold,
+    fontSize: 10,
+    fontWeight: "800",
+    letterSpacing: 1,
+  },
+  time: { color: colors.textPrimary, fontFamily: fonts.display, fontSize: 18 },
+  turnCard: {
+    position: "absolute",
+    alignSelf: "center",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    ...panelStyle,
+    paddingVertical: 8,
+    paddingLeft: 10,
+    paddingRight: 16,
+  },
+  turnDistance: { color: colors.textPrimary, fontFamily: fonts.heading, fontSize: 18 },
+  turnLabel: { color: colors.cyan, fontSize: 10, fontWeight: "800", letterSpacing: 1 },
+  progressTrack: { height: 4, backgroundColor: colors.bgElevated, borderRadius: 2, marginTop: 8, overflow: "hidden" },
+  progressFill: { height: 4, backgroundColor: colors.cyan },
   finishButton: {
     position: "absolute",
     bottom: 30,

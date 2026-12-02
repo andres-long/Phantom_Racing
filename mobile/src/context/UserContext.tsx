@@ -22,6 +22,7 @@ type UserContextValue = {
   login: (name: string, password: string) => Promise<void>;
   setDisplayName: (name: string) => Promise<void>;
   setCar: (car: Car | null) => Promise<void>;
+  setGarage: (cars: Car[], activeId: string | null) => Promise<void>;
   setVehicleStyle: (style: VehicleStyle) => Promise<void>;
   setIncognito: (value: boolean) => Promise<void>;
   setVoiceEnabled: (value: boolean) => Promise<void>;
@@ -153,6 +154,12 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
     await persistUser({ ...user, ...updated });
   };
 
+  const setGarage = async (cars: Car[], activeId: string | null) => {
+    if (!user) return;
+    const updated = await api.setGarage(user.deviceId, cars, activeId);
+    await persistUser({ ...user, ...updated });
+  };
+
   const logOut = async () => {
     await AsyncStorage.removeItem(ACCOUNT_KEY);
     setUser(null);
@@ -210,6 +217,7 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
         register,
         login,
         setDisplayName,
+        setGarage,
         setCar,
         setVehicleStyle,
         setIncognito,

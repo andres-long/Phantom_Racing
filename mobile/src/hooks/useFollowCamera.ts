@@ -3,6 +3,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import type MapView from "react-native-maps";
 import type { Region } from "react-native-maps";
 import { LatLng } from "../types";
+import { CourseTracker } from "../utils/course";
 
 // The map keeps you in the middle while you drive, at street level -- close
 // enough to read the street names and see the next turn coming. The camera
@@ -38,18 +39,6 @@ const PAN_AWAY_PX = 90;
 // your car icon instead. Shared and remembered like the zoom.
 export type CameraMode = "heading" | "north";
 const MODE_KEY = "phantom.cameraMode";
-// Course is only trusted from the GPS above this speed; below it (or with
-// no GPS heading) it comes from how you've actually moved.
-const COURSE_MIN_KMH = 4;
-const COURSE_GPS_MIN_KMH = 10;
-const COURSE_MIN_MOVE_M = 8;
-
-// Smallest angle between two compass bearings, 0-180.
-function angleDiff(a: number, b: number) {
-  const d = Math.abs(((a - b) % 360) + 360) % 360;
-  return d > 180 ? 360 - d : d;
-}
-
 let sharedZoom = DEFAULT_FOLLOW_ZOOM;
 let sharedMode: CameraMode = "heading";
 let loaded = false;
@@ -60,16 +49,6 @@ function publishMode(m: CameraMode) {
   sharedMode = m;
   modeListeners.forEach((l) => l(m));
   AsyncStorage.setItem(MODE_KEY, m).catch(() => {});
-}
-
-// Compass bearing from a to b, degrees clockwise from north.
-function bearingDeg(a: LatLng, b: LatLng) {
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const y = Math.sin(toRad(b.lng - a.lng)) * Math.cos(toRad(b.lat));
-  const x =
-    Math.cos(toRad(a.lat)) * Math.sin(toRad(b.lat)) -
-    Math.sin(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.cos(toRad(b.lng - a.lng));
-  return (((Math.atan2(y, x) * 180) / Math.PI) + 360) % 360;
 }
 
 function clampZoom(z: number) {
@@ -131,7 +110,6 @@ export function useFollowCamera(
   const modeRef = useRef<CameraMode>(sharedMode);
   // Which way you're going (degrees), and where it was last worked out from.
   const courseRef = useRef<number | null>(null);
-  const courseAnchorRef = useRef<LatLng | null>(null);
 
   useEffect(() => {
     const l = (z: number) => {
@@ -168,31 +146,14 @@ export function useFollowCamera(
     [mapRef]
   );
 
-  // Call with every fix: works out which way you're going -- the GPS
-  // heading when you're moving, otherwise the direction you've actually
-  // travelled -- and returns it (null until known) for your car icon.
-  // Which way you're actually moving, from your last ~8 m of travel.
-  const moveBearingRef = useRef<number | null>(null);
-
+  // Call with every fix: works out which way you're going (see
+  // utils/course.ts -- the road you've actually covered, sharpened by the
+  // GPS heading when it agrees) and returns it (null until known) for your
+  // car icon and the heading-up map.
+  const trackerRef = useRef(new CourseTracker());
   const trackCourse = useCallback((pos: LatLng, gpsHeading?: number | null, speedKmh?: number | null) => {
-    // Movement bearing: always kept up to date, it's the ground truth.
-    if (!courseAnchorRef.current) courseAnchorRef.current = pos;
-    else if (metersBetween(courseAnchorRef.current, pos) >= COURSE_MIN_MOVE_M) {
-      moveBearingRef.current = bearingDeg(courseAnchorRef.current, pos);
-      courseAnchorRef.current = pos;
-    }
-    const move = moveBearingRef.current;
-    // Many Android phones report a heading of exactly 0 when they have no
-    // bearing at all -- that pinned the car pointing north. So 0 only counts
-    // if the way we're moving agrees, and any GPS heading that disagrees
-    // with the movement by a lot loses to the movement.
-    const fastEnough = speedKmh == null || speedKmh >= COURSE_GPS_MIN_KMH;
-    let gps = gpsHeading != null && gpsHeading >= 0 && fastEnough ? gpsHeading : null;
-    if (gps === 0 && (move == null || angleDiff(move, 0) > 45)) gps = null;
-    if (gps != null && move != null && angleDiff(gps, move) > 70) gps = null;
-
-    if (gps != null) courseRef.current = gps;
-    else if (move != null && (speedKmh == null || speedKmh >= COURSE_MIN_KMH)) courseRef.current = move;
+    const c = trackerRef.current.update(pos, gpsHeading, speedKmh);
+    if (c != null) courseRef.current = c;
     return courseRef.current;
   }, []);
 

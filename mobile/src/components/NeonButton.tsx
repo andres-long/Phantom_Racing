@@ -1,7 +1,7 @@
 import React from "react";
 import { Pressable, Text, StyleSheet, ViewStyle, StyleProp } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
-import { colors, fonts, gradients } from "../theme";
+import { colors, fonts, gradients, look } from "../theme";
 
 type Props = {
   label: string;
@@ -42,6 +42,17 @@ export default function NeonButton({ label, onPress, disabled, variant = "primar
     );
   }
 
+  // Agent look: a plain white button with black type, no gradient.
+  if (look.minimal) {
+    return (
+      <Pressable onPress={onPress} disabled={disabled} style={[styles.flat, style, disabled && styles.disabled]}>
+        <Text style={styles.primaryText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
+          {label}
+        </Text>
+      </Pressable>
+    );
+  }
+
   return (
     <Pressable onPress={onPress} disabled={disabled} style={[styles.wrap, style, disabled && styles.disabled]}>
       <LinearGradient colors={gradients.race} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={styles.gradient}>
@@ -55,22 +66,36 @@ export default function NeonButton({ label, onPress, disabled, variant = "primar
 
 const styles = StyleSheet.create({
   wrap: { borderRadius: 8, overflow: "hidden" },
+  flat: {
+    borderRadius: 2,
+    backgroundColor: colors.textPrimary,
+    paddingVertical: 16,
+    paddingHorizontal: 6,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   gradient: { paddingVertical: 16, paddingHorizontal: 6, alignItems: "center", justifyContent: "center" },
-  primaryText: { color: "#05070c", fontFamily: fonts.heading, fontSize: 15, letterSpacing: 1, textAlign: "center" },
+  primaryText: {
+    color: look.minimal ? "#000000" : "#05070c",
+    fontFamily: fonts.heading,
+    fontSize: look.minimal ? 13 : 15,
+    letterSpacing: look.minimal ? 3 : 1,
+    textAlign: "center",
+  },
   outline: {
-    borderWidth: 1.5,
-    borderColor: colors.cyan,
-    borderRadius: 8,
+    borderWidth: look.minimal ? 1 : 1.5,
+    borderColor: look.minimal ? colors.panelBorderStrong : colors.cyan,
+    borderRadius: look.minimal ? 2 : 8,
     paddingVertical: 15,
     paddingHorizontal: 6,
     alignItems: "center",
-    backgroundColor: colors.cyanDim,
+    backgroundColor: look.minimal ? "transparent" : colors.cyanDim,
   },
   outlineText: {
     color: colors.cyan,
     fontFamily: fonts.heading,
-    fontSize: 13,
-    letterSpacing: 0.5,
+    fontSize: look.minimal ? 12 : 13,
+    letterSpacing: look.minimal ? 2.5 : 0.5,
     textAlign: "center",
   },
   ghost: { paddingVertical: 10, alignItems: "center" },

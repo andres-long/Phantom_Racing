@@ -67,7 +67,8 @@ export function IncomingRaceCard({
       <Text style={styles.meta}>
         {race.opponentDisplayName}
         {race.opponentCar ? ` (${race.opponentCar.hp} HP)` : ""} wants to race you -- {race.distanceLabel}{" "}
-        {race.directionLabel}. Your recording
+        {race.directionLabel}
+        {race.shape === "dirt" ? " OFF-ROAD" : race.shape === "dirtloop" ? " OFF-ROAD, FLAG & BACK" : ""}. Your recording
         keeps going while you race.
       </Text>
       <View style={styles.actions}>

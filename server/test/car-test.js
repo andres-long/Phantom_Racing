@@ -20,7 +20,9 @@ async function json(method, p, body) {
     assert.equal(a.car, null);
     let r = await json("PUT", `/api/users/${a.deviceId}/car`, { car: { make: " Ford​ ", model: "Mustang   GT", hp: 450.4 } });
     assert.equal(r.status, 200);
-    assert.deepEqual(r.data.car, { make: "Ford", model: "Mustang GT", hp: 450 });
+    const { id: savedId, ...saved } = r.data.car;
+    assert.deepEqual(saved, { make: "Ford", model: "Mustang GT", hp: 450 });
+    assert.equal(typeof savedId, "string");
     console.log("PASS save car (cleaned)");
     for (const hp of [0, -5, 2001, "abc", null]) {
       r = await json("PUT", `/api/users/${a.deviceId}/car`, { car: { make: "X", model: "Y", hp } });
@@ -60,6 +62,43 @@ async function json(method, p, body) {
     const g = await json("GET", `/api/stats/global?metric=distance&deviceId=${b.deviceId}`);
     assert.equal(g.data.leaderboard.find((e) => e.displayName === "CarAlice").car.hp, 450);
     console.log("PASS world stats car");
+    // Garage: several vehicles, one active
+    r = await json("PUT", `/api/users/${a.deviceId}/garage`, {
+      cars: [
+        { make: "Ford", model: "Mustang GT", hp: 450, year: 2020, type: "sports" },
+        { make: "Toyota", model: "Hilux", hp: 200, year: 2016, type: "truck" },
+      ],
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.garage.length, 2);
+    assert(r.data.garage.every((c) => typeof c.id === "string" && c.id.length > 0));
+    assert.equal(r.data.car.model, "Mustang GT", "first is active by default");
+    const hilux = r.data.garage[1];
+    r = await json("PUT", `/api/users/${a.deviceId}/garage`, { cars: r.data.garage, activeId: hilux.id });
+    assert.equal(r.data.car.id, hilux.id);
+    assert.equal(r.data.car.year, 2016);
+    assert.equal(r.data.car.type, "truck");
+    console.log("PASS garage + active vehicle");
+    for (const bad of [{ hp: 100, year: 1800 }, { hp: 100, type: "spaceship" }, { hp: 0 }]) {
+      r = await json("PUT", `/api/users/${a.deviceId}/garage`, { cars: [bad] });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+    }
+    r = await json("PUT", `/api/users/${a.deviceId}/garage`, { cars: Array.from({ length: 11 }, () => ({ hp: 100 })) });
+    assert.equal(r.status, 400);
+    console.log("PASS garage validation");
+    // Presence / boards follow the active vehicle
+    await json("POST", "/api/presence", { deviceId: a.deviceId, lat: 14.63, lng: -90.51, heading: 0 });
+    r = await json("GET", `/api/presence?deviceId=${b.deviceId}&north=15&south=14&east=-90&west=-91`);
+    const al = (r.data.users || r.data).find((u) => u.displayName === "CarAlice");
+    assert.equal(al.car.hp, 200);
+    assert.equal(al.car.type, "truck");
+    console.log("PASS presence shows the active vehicle");
+    // Legacy single car -> garage of one; PUT car edits the active one
+    r = await json("PUT", `/api/users/${b.deviceId}/car`, { car: { make: "Honda", model: "Civic Si", hp: 205, year: 2019 } });
+    assert.equal(r.data.garage.length, 1);
+    assert.equal(r.data.garage[0].model, "Civic Si");
+    assert.equal(r.data.car.year, 2019);
+    console.log("PASS single-car save keeps the garage in step");
     console.log("ALL CAR TESTS PASSED");
   } catch (e) {
     console.error("FAILED:", e);

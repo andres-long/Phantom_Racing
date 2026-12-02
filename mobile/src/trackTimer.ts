@@ -1,5 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { api } from "./api/client";
+import { queueOffline, isNetworkError } from "./offline";
 import { SegmentSummary, SubmitRunResponse, LatLng } from "./types";
 import { cumulativeDistances, haversine, advanceAlongPolyline, aheadWindowM } from "./utils/geo";
 import { suggestTrack, thinBySpacing, HISTORY_SPACING_M, HISTORY_MAX_POINTS, MIN_SUGGEST_M } from "./utils/driveAnalysis";
@@ -208,6 +209,18 @@ export function suppressTrackTimer(segmentId: string, on: boolean) {
   }
 }
 
+// "Record it" from the timing tag: hand the attempt under way (its trace so
+// far) to the full race screen, which carries on timing it with the ghost
+// and checkpoints. The background timer then stands down on that track.
+export function takeOverTrackTimer(segmentId: string): { trace: { lat: number; lng: number; t: number }[]; maxSpeedKmh: number } | null {
+  const a = attempts.get(segmentId);
+  if (!a || a.track.reverseOf) return null;
+  attempts.delete(segmentId);
+  suppressed.add(segmentId);
+  publishTiming();
+  return { trace: [...a.trace], maxSpeedKmh: a.maxSpeedKmh };
+}
+
 // A newly created track should be timeable straight away.
 export function refreshTrackTimerTracks() {
   fetchedAt = 0;
@@ -249,7 +262,13 @@ export async function saveSuggestedTrack(name: string): Promise<boolean> {
     refreshTrackTimerTracks();
     setStatus({ kind: "saved", segmentId: created.id, segmentName: created.name, result: created.run });
     return true;
-  } catch {
+  } catch (e) {
+    // No signal: create it as soon as we're back online.
+    if (isNetworkError(e)) {
+      await queueOffline("segment", `New track "${trackName}"`, [trackName, sug.trace, forDevice, sug.maxSpeedKmh, false]);
+      setStatus({ kind: "saved", segmentId: "", segmentName: `${trackName} -- saved offline`, result: null });
+      return true;
+    }
     return false;
   }
 }
@@ -381,8 +400,12 @@ async function submit(a: Attempt) {
       lap: a.lap,
       driveCount: driveLog.length,
     });
-  } catch {
-    // Didn't validate (cut a corner, GPS gap...) -- silently not a time.
+  } catch (e) {
+    // No signal: post the time when we're back online.
+    if (isNetworkError(e)) {
+      queueOffline("run", `Run on ${a.track.name}`, [a.track.id, forDevice, a.trace, a.maxSpeedKmh]);
+    }
+    // Otherwise it didn't validate (cut a corner, GPS gap...) -- silently not a time.
     publishTiming(status.kind === "saving");
   }
 }

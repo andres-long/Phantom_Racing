@@ -19,6 +19,7 @@ import {
   RaceChallenge,
   RaceDistanceKey,
   RaceDirectionKey,
+  RaceShape,
   VoicePeer,
   VoiceSignal,
   VoiceSignalKind,
@@ -32,6 +33,18 @@ import {
   CheckpointsResponse,
   Car,
 } from "../types";
+
+import {
+  isCacheable,
+  isOffline,
+  markOffline,
+  markOnline,
+  readCached,
+  saveCached,
+  setPing,
+  setOutboxSender,
+  OutboxItem,
+} from "../offline";
 
 // Points at the deployed backend (Render), so the app works over any
 // network -- Wi-Fi or cellular data -- not just your computer's LAN. The
@@ -53,7 +66,21 @@ export const API_BASE_URL = "https://phantom-racing.onrender.com";
 const DEFAULT_TIMEOUT_MS = 60000;
 const POLL_TIMEOUT_MS = 8000;
 
+// "Couldn't reach the server" -- as opposed to the server answering no.
+// Offline mode (../offline.ts) keeps these drives for later.
+export class NetworkError extends Error {
+  network = true;
+}
+
 async function request<T>(path: string, options: RequestInit = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+  const isRead = !options.method || options.method === "GET";
+  const cacheable = isRead && isCacheable(path);
+  // Known offline: answer from what's saved on the phone straight away
+  // rather than waiting on a request that can't work.
+  if (cacheable && isOffline()) {
+    const cached = await readCached<T>(path);
+    if (cached !== undefined) return cached;
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res: Response;
@@ -65,16 +92,26 @@ async function request<T>(path: string, options: RequestInit = {}, timeoutMs = D
     });
   } catch {
     clearTimeout(timer);
-    if (controller.signal.aborted) {
-      throw new Error("The server took too long to answer -- it may be waking up. Try again in a moment.");
+    const timedOut = controller.signal.aborted;
+    // No connection at all: we're offline (a timeout may just be the
+    // server waking up, so that alone doesn't count).
+    if (!timedOut) markOffline();
+    if (cacheable) {
+      const cached = await readCached<T>(path);
+      if (cached !== undefined) return cached;
     }
-    throw new Error("Couldn't reach the server -- check your connection and try again.");
+    if (timedOut) {
+      throw new NetworkError("The server took too long to answer -- it may be waking up. Try again in a moment.");
+    }
+    throw new NetworkError("Couldn't reach the server -- check your connection and try again.");
   }
+  markOnline();
   try {
     const data = await res.json().catch(() => null);
     if (!res.ok) {
       throw new Error((data && data.error) || `Request failed (${res.status})`);
     }
+    if (cacheable) saveCached(path, data);
     return data as T;
   } finally {
     clearTimeout(timer);
@@ -111,6 +148,13 @@ export const api = {
     ),
 
   // Your car (null clears it).
+  // Your vehicles, and which one you're driving now.
+  setGarage: (deviceId: string, cars: Car[], activeId: string | null) =>
+    request<User>(`/api/users/${deviceId}/garage`, {
+      method: "PUT",
+      body: JSON.stringify({ cars, activeId }),
+    }),
+
   setCar: (deviceId: string, car: Car | null) =>
     request<User>(`/api/users/${deviceId}/car`, {
       method: "PUT",
@@ -144,11 +188,19 @@ export const api = {
     trace: { lat: number; lng: number; t: number }[],
     deviceId: string,
     maxSpeedKmh: number,
-    isPrivate: boolean
+    isPrivate: boolean,
+    offroad = false
   ) =>
     request<CreateSegmentResponse>("/api/segments", {
       method: "POST",
-      body: JSON.stringify({ name, trace, deviceId, maxSpeedKmh, isPrivate }),
+      body: JSON.stringify({ name, trace, deviceId, maxSpeedKmh, isPrivate, offroad }),
+    }),
+
+  // A track built on the map (not driven): just its line. No first run.
+  createDrawnSegment: (name: string, points: LatLng[], deviceId: string, isPrivate: boolean, offroad: boolean) =>
+    request<CreateSegmentResponse>("/api/segments/drawn", {
+      method: "POST",
+      body: JSON.stringify({ name, points, deviceId, isPrivate, offroad }),
     }),
 
   // Flip a track you created between private and public.
@@ -272,11 +324,12 @@ export const api = {
     fromDeviceId: string,
     toDeviceId: string,
     distanceKey: RaceDistanceKey,
-    directionKey: RaceDirectionKey
+    directionKey: RaceDirectionKey,
+    shape: RaceShape = "road"
   ) =>
     request<RaceChallenge>("/api/races", {
       method: "POST",
-      body: JSON.stringify({ fromDeviceId, toDeviceId, distanceKey, directionKey }),
+      body: JSON.stringify({ fromDeviceId, toDeviceId, distanceKey, directionKey, shape }),
     }),
 
   getIncomingRaceChallenges: (deviceId: string) =>
@@ -423,3 +476,34 @@ export const api = {
   getBlockedPlayers: (deviceId: string) =>
     request<{ blocked: BlockedPlayer[] }>(`/api/voice/blocked?deviceId=${encodeURIComponent(deviceId)}`),
 };
+
+// Offline mode: how to check the server is back, and how to send each kind
+// of drive saved while offline.
+setPing(async () => {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(`${API_BASE_URL}/api/health`, { signal: controller.signal });
+    clearTimeout(timer);
+    return res.ok;
+  } catch {
+    return false;
+  }
+});
+
+setOutboxSender((item: OutboxItem) => {
+  const a = item.args as any[];
+  switch (item.kind) {
+    case "run":
+      return api.submitRun(a[0], a[1], a[2], a[3]);
+    case "trip":
+      return api.submitTrip(a[0], a[1], a[2], a[3], a[4], a[5]);
+    case "segment":
+      return api.createSegment(a[0], a[1], a[2], a[3], a[4], a[5] ?? false);
+    case "solo":
+      return api.finishSoloRun(a[0], a[1], a[2], a[3], a[4], a[5]);
+    case "drawn":
+      return api.createDrawnSegment(a[0], a[1], a[2], a[3], a[4]);
+  }
+  return Promise.resolve();
+});

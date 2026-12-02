@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The widget's face: an NFS-style round minimap -- dark scope, glowing cyan
+<!-- The widget's face: an NFS-style round minimap: dark scope, glowing cyan
      rim with ticks, a few roads, the route in gold, your arrow in the middle
      and a red N on the rim. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
